@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var panel: DesktopPanel?
     private var settings: NSWindow?
+    private var welcome: NSWindow?
     /// Watch for clicks elsewhere and Escape while the panel is above other windows.
     private var raisedMonitors: [Any] = []
     private var rescan: Task<Void, Never>?
@@ -27,9 +28,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.onPanelChange = { [weak self] in self?.showPanel($0) }
         model.onShowSettings = { [weak self] in self?.showSettings() }
+        model.onShowWelcome = { [weak self] in self?.showWelcome() }
         model.widgetShortcut.onPress = { [weak self] _ in self?.toggleRaised() }
         showPanel(model.showsPanel)
         model.start()
+        if !UserDefaults.standard.bool(forKey: "welcomed") {
+            UserDefaults.standard.set(true, forKey: "welcomed")
+            // Someone with modes has used the app before it had a welcome.
+            if model.modes.isEmpty { showWelcome() }
+        }
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -47,19 +54,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// A window of its own, since SwiftUI's settings can't be opened from the desktop panel.
     private func showSettings() {
+        let window = settings ?? Self.window("Home Office Settings", SettingsView(model: model))
+        settings = window
+        show(window)
+    }
+
+    private func showWelcome() {
+        let window = welcome ?? Self.window("Welcome", WelcomeView(model: model) { [weak self] in self?.welcome?.close() })
+        welcome = window
+        show(window)
+    }
+
+    private func show(_ window: NSWindow) {
         lowerPanel()
-        if settings == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
-            window.title = "Home Office Settings"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
-            window.center()
-            settings = window
-        }
         NSApp.activate()
-        settings?.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Made here, since SwiftUI's own settings window can't be opened from the desktop panel.
+    private static func window(_ title: String, _ content: some View) -> NSWindow {
+        let window = NSWindow(contentViewController: NSHostingController(rootView: content))
+        window.title = title
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.center()
+        return window
     }
 
     private func showPanel(_ show: Bool) {

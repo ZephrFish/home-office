@@ -402,6 +402,15 @@ private struct ModeEditor: View {
                 .labelsHidden()
             }
             HStack {
+                Text("While this app is open:").font(.callout).accessibilityHidden(true)
+                Picker("While this app is open", selection: binding(\.app)) {
+                    Text("Off").tag(DeskMode.Triggers.App?.none)
+                    ForEach(apps, id: \.self) { Text($0.name).tag(DeskMode.Triggers.App?.some($0)) }
+                }
+                .labelsHidden()
+                Button("Other…", action: chooseApp)
+            }
+            HStack {
                 Toggle("Every day at", isOn: Binding(
                     get: { triggers.time != nil }, set: { set(\.time, $0 ? 9 * 60 : nil) }))
                 if let time = triggers.time {
@@ -435,6 +444,25 @@ private struct ModeEditor: View {
         var devices = model.audio.outputs.filter { !$0.isBuiltIn }.map { DeskMode.Triggers.Device(uid: $0.uid, name: $0.name) }
         if let chosen = triggers.device, !devices.contains(chosen) { devices.append(chosen) }
         return devices
+    }
+
+    /// Open apps, and the one already chosen.
+    private var apps: [DeskMode.Triggers.App] {
+        var apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+            .compactMap { app in app.bundleIdentifier.map { DeskMode.Triggers.App(id: $0, name: app.localizedName ?? $0) } }
+        if let chosen = triggers.app, !apps.contains(chosen) { apps.append(chosen) }
+        var seen: Set<String> = []
+        return apps.filter { seen.insert($0.id).inserted }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private func chooseApp() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(filePath: "/Applications")
+        panel.allowedContentTypes = [.applicationBundle]
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url, let id = Bundle(url: url)?.bundleIdentifier else { return }
+        set(\.app, DeskMode.Triggers.App(id: id, name: url.deletingPathExtension().lastPathComponent))
     }
 
     private func binding<Value>(_ path: WritableKeyPath<DeskMode.Triggers, Value>) -> Binding<Value> {
@@ -526,6 +554,7 @@ private struct SettingsMenu: View {
         Menu {
             Toggle("Show on Desktop", isOn: Binding(get: { model.showsPanel }, set: { model.showsPanel = $0 }))
             Button("Settings…") { model.onShowSettings() }
+            Button("Permissions and Tips…") { model.onShowWelcome() }
             Divider()
             Button("Quit Home Office") { NSApp.terminate(nil) }
         } label: {

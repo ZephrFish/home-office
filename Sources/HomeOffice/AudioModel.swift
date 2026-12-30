@@ -14,6 +14,8 @@ final class AudioModel {
         let control: Control
         let canMute: Bool
         let isBuiltIn: Bool
+        /// Made by an app rather than a real device.
+        let isVirtual: Bool
         var volume: Float
         var muted: Bool
     }
@@ -59,11 +61,37 @@ final class AudioModel {
         didSet { UserDefaults.standard.set(keptMicrophone, forKey: "keptMicrophone") }
     }
 
+    /// Switches to the best output of `ranking` as they come and go.
+    var followsRanking = UserDefaults.standard.bool(forKey: "followsRanking") {
+        didSet {
+            UserDefaults.standard.set(followsRanking, forKey: "followsRanking")
+            heldOutput = nil
+            rankOutputs()
+        }
+    }
+
+    var ranking = UserDefaults.standard.data(forKey: "outputRanking")
+        .flatMap { try? JSONDecoder().decode(OutputRanking.self, from: $0) } ?? OutputRanking() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(ranking), forKey: "outputRanking") }
+    }
+
     @ObservationIgnored var onDevicesChange: () -> Void = {}
-    /// Called with the name of the microphone.
+    /// Called with the name of the device this switched to.
     @ObservationIgnored var onMicrophoneKept: (String) -> Void = { _ in }
+    @ObservationIgnored var onOutputFollowed: (String) -> Void = { _ in }
+
+    /// A device to stay on for a moment. macOS switches to others within seconds of their connecting;
+    /// later changes are someone's choice.
+    private struct Hold {
+        let uid: String
+        let until = Date().addingTimeInterval(10)
+    }
+
+    @ObservationIgnored private var heldInput: Hold?
+    @ObservationIgnored private var heldOutput: Hold?
     @ObservationIgnored private var knownInputs: Set<String>?
-    @ObservationIgnored private var keepUntil = Date.distantPast
+    @ObservationIgnored private var knownOutputs: Set<String>?
+    @ObservationIgnored private var lastOutput: String?
     @ObservationIgnored private let processReader = AudioProcessReader()
     @ObservationIgnored private var processes: [AudioProcess] = []
     @ObservationIgnored private var heardApps: Set<String> = []
@@ -96,12 +124,14 @@ final class AudioModel {
     // MARK: Actions
 
     func select(output id: AudioObjectID) {
+        // Choosing one on purpose wins over the ranking.
+        heldOutput = nil
         HAL.set(HAL.system, HAL.address(kAudioHardwarePropertyDefaultOutputDevice), id)
     }
 
     func select(input id: AudioObjectID) {
         // Choosing one on purpose wins over the kept one.
-        keepUntil = .distantPast
+        heldInput = nil
         HAL.set(HAL.system, HAL.address(kAudioHardwarePropertyDefaultInputDevice), id)
     }
 
@@ -203,11 +233,11 @@ final class AudioModel {
         outputs = devices.compactMap { endpoint($0, kAudioObjectPropertyScopeOutput, isDefault: $0 == defaultOutput) }
         inputs = devices.compactMap { endpoint($0, kAudioObjectPropertyScopeInput, isDefault: $0 == defaultInput) }
         keepMicrophone(devices)
+        followRanking()
         watchDevices()
         syncEngines()
     }
 
-    /// macOS switches to headphones when they connect, within a few seconds. Later changes are someone's choice.
     private func keepMicrophone(_ devices: [AudioObjectID]) {
         let connected = Set(devices.compactMap { id -> String? in
             guard !HAL.objects(id, HAL.address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)).isEmpty,
@@ -215,12 +245,39 @@ final class AudioModel {
                   !uid.hasPrefix(GainEngine.aggregatePrefix) else { return nil }
             return uid
         })
-        if let knownInputs, !connected.isSubset(of: knownInputs) { keepUntil = Date().addingTimeInterval(10) }
+        if let knownInputs, !connected.isSubset(of: knownInputs) { heldInput = keptMicrophone.map(Hold.init) }
         knownInputs = connected
-        guard Date() < keepUntil, let kept = inputs.first(where: { $0.uid == keptMicrophone }),
-              kept.id != defaultInput else { return }
-        HAL.set(HAL.system, HAL.address(kAudioHardwarePropertyDefaultInputDevice), kept.id)
-        onMicrophoneKept(kept.name)
+        guard let held = Self.missing(heldInput, in: inputs, current: defaultInput) else { return }
+        HAL.set(HAL.system, HAL.address(kAudioHardwarePropertyDefaultInputDevice), held.id)
+        onMicrophoneKept(held.name)
+    }
+
+    private func followRanking() {
+        rankOutputs()
+        let connected = Set(outputs.filter { !$0.isVirtual }.map(\.uid))
+        if followsRanking, let knownOutputs, connected != knownOutputs,
+           let target = ranking.target(before: knownOutputs, now: connected, current: lastOutput) {
+            heldOutput = Hold(uid: target)
+        }
+        knownOutputs = connected
+        lastOutput = outputs.first { $0.id == defaultOutput }?.uid
+        guard let held = Self.missing(heldOutput, in: outputs, current: defaultOutput) else { return }
+        HAL.set(HAL.system, HAL.address(kAudioHardwarePropertyDefaultOutputDevice), held.id)
+        lastOutput = held.uid
+        onOutputFollowed(held.name)
+    }
+
+    private func rankOutputs() {
+        guard followsRanking else { return }
+        var ranking = ranking
+        ranking.add(outputs.filter { !$0.isVirtual }.map { OutputRanking.Device(uid: $0.uid, name: $0.name) })
+        if ranking != self.ranking { self.ranking = ranking }
+    }
+
+    /// The held device, if it's connected but not the current one.
+    private static func missing(_ hold: Hold?, in endpoints: [Endpoint], current: AudioObjectID?) -> Endpoint? {
+        guard let hold, Date() < hold.until else { return nil }
+        return endpoints.first { $0.uid == hold.uid && $0.id != current }
     }
 
     private func endpoint(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope, isDefault: Bool) -> Endpoint? {
@@ -251,7 +308,8 @@ final class AudioModel {
             id: id, uid: uid, name: HAL.string(id, kAudioObjectPropertyName) ?? uid,
             symbol: Self.symbol(transport, isOutput: isOutput), control: control,
             canMute: control == .software || HAL.isSettable(id, mute),
-            isBuiltIn: transport == kAudioDeviceTransportTypeBuiltIn, volume: volume, muted: muted)
+            isBuiltIn: transport == kAudioDeviceTransportTypeBuiltIn,
+            isVirtual: transport == kAudioDeviceTransportTypeVirtual, volume: volume, muted: muted)
     }
 
     private static func volumeElements(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope) -> [UInt32] {

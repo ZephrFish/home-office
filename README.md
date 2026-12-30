@@ -11,36 +11,50 @@ A Mac desktop widget for sound, screens and desk settings. It also controls the 
 
 ## Install
 
-Needs an Apple silicon Mac with macOS 26 or later, and [Xcode](https://apps.apple.com/app/xcode/id497799835).
+You need an Apple silicon Mac (M1 or later) with macOS 26 or later.
 
-```sh
-git clone https://github.com/ZephrFish/home-office.git
-cd home-office
-./install.sh
-```
+1. Download the zip from the [latest release](https://github.com/ZephrFish/home-office/releases/latest) and open it.
+2. Move **Home Office** to your Applications folder and open it. macOS says it can't verify the app. Click **Done**.
+3. Go to **System Settings › Privacy & Security**, scroll down and click **Open Anyway**.
 
-This builds the app, puts it in Applications and opens it. Run `./install.sh` again to update.
+You only do this once. macOS asks because the app isn't registered with Apple, which costs a yearly fee. If you'd rather not trust a download, [build it yourself](#build-it-yourself).
+
+The first time it opens, a short guide explains the permissions. All of them are optional.
+
+<p align="center"><img src="docs/welcome.png" width="420" alt="The welcome window, with a button for each optional permission"></p>
 
 ## What it does
 
 | | |
 |---|---|
-| **Modes** | Save all settings as a mode and switch back with one click. Modes can also start by themselves: when a call starts, a device connects or at a set time |
-| **Sound** | Pick an output, and set the volume of each monitor, headphone and app |
+| **Modes** | Save all settings as a mode and switch back with one click. Modes can also start by themselves: when a call starts, a device connects, an app opens or at a set time |
+| **Sound** | Set the volume of each monitor, headphone and app. Can switch to your favorite output when devices come and go |
 | **Microphone** | Pick one, set its level, mute it from any app, and keep it when headphones connect |
 | **Brightness** | Changes the monitor itself, or dims the picture if the monitor doesn't respond. Can dim in the evening |
-| **Meetings** | Shows the next one, with a button to join Teams, Zoom, Meet or Webex |
+| **Meetings** | Shows the next one from the Calendar app, with a button to join Teams, Zoom, Meet or Webex |
 | **Focus timer** | 25 or 50 minutes of work, then a break |
-| **Media** | Controls for Spotify and Plex |
+| **Media** | Controls for Spotify and Plex, while they are open |
 | **Shortcut buttons** | Run anything from the Shortcuts app |
 | **Status** | Microphone and camera in use, VPN, batteries, processor, memory, disk, network and backups |
 | **Alerts** | Upcoming meetings, breaks, low batteries, a nearly full disk and overdue backups |
 | **Desk** | Dark mode, keep awake, lock, turn the screens off and eject drives |
 
-The widget sits on your desktop. The slider icon in the menu bar opens the same controls.
+## Getting started
 
-- Click a section title to collapse it.
-- Press **+** to save the current settings as a mode. Right-click a mode to update, automate or delete it.
+The widget sits on your desktop, behind your windows. Press <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>W</kbd> to bring it to the front, or click the slider icon in the menu bar.
+
+1. **Make it yours:** click a section title to collapse it. Hide or reorder sections in **gear menu › Settings › Widget**.
+2. **Save a mode:** set the sound, brightness and apps how you like them, press **+** and give it a name. Click the mode to get all of it back.
+3. **Let it switch by itself:** right-click a mode › **Automation and Windows**.
+
+Some modes to start with:
+
+| Mode | Settings | Starts |
+|---|---|---|
+| **Meeting** | Headphones, music turned down | When a call starts |
+| **Deep Work** | One bright screen, the other dimmed | With the focus timer |
+| **Movie Night** | Big screen for sound, the other dark | When Plex opens |
+| **Evening** | Lower brightness, dark mode | Every day at 18:00 |
 
 ## Keys
 
@@ -59,13 +73,13 @@ The volume and brightness keys can control monitors too. Turn that on in Setting
 
 ## Settings
 
-Open them from the gear menu.
+Open them from the gear menu. **Settings › General › Export** saves all modes and settings to a file, to keep or to use on another Mac.
 
-<img src="docs/settings.png" alt="The General, Modes and Alerts pages of the settings">
+<img src="docs/settings.png" alt="The General, Sound and Modes pages of the settings">
 
-## Permissions
+## Permissions and privacy
 
-Every permission is optional. Without one, only the features next to it are missing.
+Without a permission, only the features next to it are missing.
 
 | Permission | Needed for |
 |---|---|
@@ -76,27 +90,52 @@ Every permission is optional. Without one, only the features next to it are miss
 | Automation | Spotify, dark mode and Viscosity |
 | Full Disk Access | Backup status only. This one is broad, so skip it if you don't need that |
 
-The app makes no network requests of its own and collects no data.
+The app makes no network requests of its own and collects no data. Your settings stay on your Mac.
 
-## In numbers
+## Which monitors work
+
+- **Volume:** any monitor that shows up as a sound output.
+- **Brightness:** monitors that support DDC/CI, which most do. You may have to turn it on in the monitor's own menu, and some docks and adapters block it. For other monitors the widget dims the picture instead.
+
+So far it has been tested with one MacBook Air and two monitors. The Dell U2725QE takes brightness commands; the Dell U4323QE didn't answer them. Reports about others are welcome in the [issues](https://github.com/ZephrFish/home-office/issues).
+
+## If something doesn't work
+
+- **A monitor stopped answering:** unplug it from power for a minute, then press **Retry**.
+- **The Screens button locks the Mac:** that depends on System Settings › Lock Screen. Settings › General can make the button cover the screens in black instead, without locking.
+- **Do Not Disturb with a mode:** create two shortcuts with the action Set Focus, one on and one off, then choose them in Settings › Modes.
+- **A key does nothing:** another app may use it. Settings › General says so if it can tell.
+- **Something broke after a macOS update:** monitor brightness, Plex, locking and app volume rely on parts of macOS that Apple doesn't document. Please open an issue.
+
+**Update:** download the new version and replace the old one. **Remove:** quit it from the gear menu and move it to the Trash. To also clear its settings and permissions:
+
+```sh
+defaults delete local.zephr.homeoffice
+tccutil reset All local.zephr.homeoffice
+```
+
+## Build it yourself
+
+Needs [Xcode](https://apps.apple.com/app/xcode/id497799835).
+
+```sh
+git clone https://github.com/ZephrFish/home-office.git
+cd home-office
+./install.sh
+```
+
+This builds the app, puts it in Applications and opens it. Run it again to update.
+
+If you change the code, run `./setup-signing.sh` once first. Otherwise macOS asks for the permissions again after each rebuild. `./build.sh` builds without installing, and `make-icon.swift` draws the icon.
 
 | | |
 |---|---|
 | Memory | 46 MB |
 | Processor | About 1% of one core, while adjusting an app's volume |
-| Size on disk | 3.1 MB |
-| Code | 5,100 lines of Swift, no dependencies |
+| Code | 5,500 lines of Swift, no dependencies |
 
 Measured on a MacBook Air with M5 and macOS 27.2.
 
-## Good to know
+## License
 
-- **Tested monitors:** the Dell U2725QE takes brightness commands. The Dell U4323QE didn't answer them here, so its picture is dimmed instead.
-- **Monitor brightness stopped working?** Unplug the monitor from power for a minute, then press **Retry**.
-- **Screens button locks the Mac?** That depends on System Settings › Lock Screen. Settings › General can make the button cover the screens in black instead, without locking.
-- **Do Not Disturb with a mode:** create two shortcuts with the action Set Focus, one on and one off, then choose them in Settings › Modes.
-- **After a macOS update,** some features may need a fix: monitor brightness, Plex, locking and app volume rely on parts of macOS that Apple doesn't document.
-
-## Change the code
-
-Run `./setup-signing.sh` once first, or macOS asks for the permissions again after each rebuild. `./build.sh` builds without installing. The icon comes from `make-icon.swift`.
+[GPL-3.0](LICENSE). You may use, change and share it. If you share a changed version, share its source too.

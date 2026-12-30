@@ -21,13 +21,21 @@ struct DeskMode: Codable, Identifiable, Equatable {
             let name: String
         }
 
+        struct App: Codable, Hashable {
+            /// Bundle identifier.
+            let id: String
+            let name: String
+        }
+
         var onCall = false
         var device: Device?
+        /// Until it quits.
+        var app: App?
         /// Minutes after midnight.
         var time: Int?
         var isWeekdaysOnly = false
 
-        var isEmpty: Bool { !onCall && device == nil && time == nil }
+        var isEmpty: Bool { !onCall && device == nil && app == nil && time == nil }
     }
 
     let name: String

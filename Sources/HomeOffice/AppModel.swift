@@ -29,6 +29,7 @@ final class AppModel {
     let windowShortcuts: GlobalShortcut
     @ObservationIgnored var onPanelChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onShowSettings: () -> Void = {}
+    @ObservationIgnored var onShowWelcome: () -> Void = {}
 
     var showsPanel = UserDefaults.standard.object(forKey: "showsPanel") as? Bool ?? true {
         didSet {
@@ -87,6 +88,7 @@ final class AppModel {
         calendar.onRefresh = { [meetingReminder] in meetingReminder.check($0, at: $1) }
         focus.onEvent = { [weak self] in self?.focusChanged($0) }
         audio.onMicrophoneKept = { [hud] in hud.show("mic.fill", .message("Kept \($0)")) }
+        audio.onOutputFollowed = { [hud] in hud.show("speaker.wave.2.fill", .message("Sound on \($0)")) }
         audio.onDevicesChange = { [weak self] in
             Task {
                 // Headphones report their battery shortly after connecting.
@@ -272,6 +274,7 @@ final class AppModel {
     }
 
     private func toggleMute() {
+        guard !audio.inputs.isEmpty else { return hud.show("mic.slash", .message("No microphone connected")) }
         let mute = !audio.isMicrophoneMuted
         audio.setMicrophonesMuted(mute)
         Task {
@@ -371,8 +374,10 @@ final class AppModel {
     }
 
     private func checkTriggers() {
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         let conditions = ModeTriggers.Conditions(
-            isInCall: audio.isInCall, devices: Set(audio.outputs.map(\.uid)), now: Date())
+            isInCall: audio.isInCall, devices: Set(audio.outputs.map(\.uid)),
+            apps: Set(apps.compactMap(\.bundleIdentifier)), now: Date())
         for event in triggers.update(conditions, modes: modes) {
             switch event {
             case .begin(let name, let cause):

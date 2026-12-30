@@ -6,6 +6,7 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             Tab("General", systemImage: "gearshape") { GeneralSettings(model: model) }
+            Tab("Sound", systemImage: "speaker.wave.2") { SoundSettings(audio: model.audio) }
             Tab("Widget", systemImage: "rectangle.stack") { WidgetSettings(model: model) }
             Tab("Modes", systemImage: "bolt") { ModeSettings(model: model) }
             Tab("Alerts", systemImage: "bell") { AlertSettings(model: model) }
@@ -43,15 +44,6 @@ private struct GeneralSettings: View {
                     model.windowShortcuts, "← → ↑ ↓", "Arrange windows",
                     "Left and right: half, then a third, then two thirds. Up: fill the screen. Down: next screen.")
             }
-            Section("Microphone") {
-                Picker(selection: Bindable(model.audio).keptMicrophone) {
-                    Text("Off").tag(String?.none)
-                    ForEach(microphones, id: \.uid) { Text($0.name).tag(String?.some($0.uid)) }
-                } label: {
-                    Text("Keep this microphone")
-                    Text("When headphones connect, they play the sound but don’t become the microphone.")
-                }
-            }
             Section("Screens button") {
                 Picker(selection: Bindable(model).blacksOutScreens) {
                     Text("Turn the screens off").tag(false)
@@ -61,14 +53,16 @@ private struct GeneralSettings: View {
                     if model.blacksOutScreens { Text("Doesn’t lock the Mac: anyone can return with a key press.") }
                 }
             }
+            Section("Backup") {
+                LabeledContent {
+                    Button("Export…") { SettingsFile.export() }
+                    Button("Import…") { SettingsFile.import() }
+                } label: {
+                    Text("All modes and settings")
+                    Text("Save them to a file, or replace them with those from one.")
+                }
+            }
         }
-    }
-
-    /// Connected ones, and the one already chosen.
-    private var microphones: [(uid: String, name: String)] {
-        let connected = model.audio.inputs.map { (uid: $0.uid, name: $0.name) }
-        guard let kept = model.audio.keptMicrophone, !connected.contains(where: { $0.uid == kept }) else { return connected }
-        return connected + [(uid: kept, name: "Not connected")]
     }
 
     private func shortcut(_ shortcut: GlobalShortcut, _ keys: String, _ title: String, _ detail: String? = nil) -> some View {
@@ -76,6 +70,62 @@ private struct GeneralSettings: View {
             Text("\(title) with \(HotKeys.modifiers)\(keys)")
             if shortcut.isTaken { Text("Another app already uses these keys.") } else if let detail { Text(detail) }
         }
+    }
+}
+
+private struct SoundSettings: View {
+    let audio: AudioModel
+
+    var body: some View {
+        Form {
+            Section("Microphone") {
+                Picker(selection: Bindable(audio).keptMicrophone) {
+                    Text("Off").tag(String?.none)
+                    ForEach(microphones, id: \.uid) { Text($0.name).tag(String?.some($0.uid)) }
+                } label: {
+                    Text("Keep this microphone")
+                    Text("When headphones connect, they play the sound but don’t become the microphone.")
+                }
+            }
+            Section("Output") {
+                Toggle(isOn: Bindable(audio).followsRanking) {
+                    Text("Switch to the best output")
+                    Text("When devices connect or disconnect. One you pick yourself stays until then.")
+                }
+                if audio.followsRanking {
+                    ForEach(audio.ranking.devices) { device in
+                        let isConnected = audio.outputs.contains { $0.uid == device.uid }
+                        HStack(spacing: 12) {
+                            Text(device.name).foregroundStyle(isConnected ? .primary : .secondary)
+                            if !isConnected { Text("Not connected").font(.caption).foregroundStyle(.secondary) }
+                            Spacer()
+                            if !isConnected {
+                                button("minus.circle", "Forget \(device.name)") { audio.ranking.remove(device.uid) }
+                            }
+                            button("chevron.up", "Prefer \(device.name) more") { audio.ranking.move(device.uid, by: -1) }
+                                .disabled(!audio.ranking.canMove(device.uid, by: -1))
+                            button("chevron.down", "Prefer \(device.name) less") { audio.ranking.move(device.uid, by: 1) }
+                                .disabled(!audio.ranking.canMove(device.uid, by: 1))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func button(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).frame(width: 20, height: 20).contentShape(.rect).accessibilityLabel(label)
+        }
+        .buttonStyle(.plain)
+        .help(label)
+    }
+
+    /// Connected ones, and the one already chosen.
+    private var microphones: [(uid: String, name: String)] {
+        let connected = audio.inputs.map { (uid: $0.uid, name: $0.name) }
+        guard let kept = audio.keptMicrophone, !connected.contains(where: { $0.uid == kept }) else { return connected }
+        return connected + [(uid: kept, name: "Not connected")]
     }
 }
 
@@ -163,7 +213,7 @@ private struct ModeSettings: View {
                 Text("""
                     To use Do Not Disturb with a mode, create two shortcuts in the Shortcuts app with the action \
                     Set Focus: one that turns it on and one that turns it off. Then choose them here. \
-                    A mode ends when you switch to another one, or when the call or device that started it is gone.
+                    A mode ends when you switch to another one, or when the call, device or app that started it is gone.
                     """)
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
