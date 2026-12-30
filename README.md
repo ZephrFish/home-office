@@ -1,0 +1,28 @@
+# Home Office
+
+A Mac desktop widget for sound, screens and desk settings. It also works with monitors whose volume macOS can't change.
+
+<img src="docs/screenshot.png" width="320" alt="The Home Office widget">
+
+## Build
+
+Needs macOS 26 or later and [Xcode](https://apps.apple.com/app/xcode/id497799835).
+
+```sh
+./build.sh
+open "build/Home Office.app"
+```
+
+## Use
+
+The widget sits on your desktop. The slider icon in the menu bar opens the same controls.
+
+- **Modes:** press **+** to save the current settings, then click a mode to bring them back. Right-click to update or delete.
+- **Spotify and Plex:** play, pause and skip. Each shows while its app is open.
+- **Sound:** pick an output and set its volume. Monitors need the audio permission; nothing is recorded.
+- **Microphone:** pick a microphone, set its level or mute it.
+- **Brightness:** changes the monitor itself, or dims the picture if the monitor doesn't respond.
+- **Volume keys:** makes the keyboard's volume keys work on monitors. Needs the Accessibility permission.
+- **Gear menu:** open at login, hide from the desktop, or quit.
+
+macOS asks for permissions again after you rebuild a changed version.
