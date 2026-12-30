@@ -9,6 +9,7 @@ struct ControlsView: View {
             if model.spotify.isRunning { SpotifySection(spotify: model.spotify) }
             if model.plex.isRunning { PlexSection(plex: model.plex) }
             OutputSection(audio: model.audio)
+            AppsSection(audio: model.audio)
             InputSection(audio: model.audio)
             DisplaySection(displays: model.displays)
             Divider()
@@ -215,9 +216,7 @@ private struct OutputSection: View {
                     }
                 }
             }
-            if audio.permission != .granted, audio.outputs.contains(where: { $0.control == .software }) {
-                PermissionPrompt(audio: audio)
-            }
+            if audio.permission != .granted { PermissionPrompt(audio: audio) }
             if let error = audio.error {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
@@ -231,7 +230,7 @@ private struct PermissionPrompt: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("To set the volume of your monitors, allow system audio recording. Nothing is recorded or stored.")
+            Text("To set the volume of monitors and apps, allow system audio recording. Nothing is recorded or stored.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -245,6 +244,32 @@ private struct PermissionPrompt: View {
                 }
             }
             .controlSize(.small)
+        }
+    }
+}
+
+private struct AppsSection: View {
+    let audio: AudioModel
+
+    var body: some View {
+        if audio.permission == .granted, !audio.apps.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionTitle("Apps")
+                ForEach(audio.apps) { app in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Image(nsImage: app.app.icon ?? NSImage()).resizable().frame(width: 20, height: 20)
+                                .accessibilityHidden(true)
+                            Text(app.app.name).lineLimit(1)
+                        }
+                        LevelRow(
+                            label: "\(app.app.name) volume", level: Double(app.volume),
+                            symbol: app.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", muted: app.muted,
+                            setLevel: { audio.setAppVolume(Float($0), for: app.id) },
+                            setMuted: { audio.setAppMuted($0, for: app.id) })
+                    }
+                }
+            }
         }
     }
 }

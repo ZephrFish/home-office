@@ -20,6 +20,7 @@ The widget sits on your desktop. The slider icon in the menu bar opens the same 
 - **Modes:** press **+** to save the current settings, then click a mode to bring them back. Right-click to update or delete.
 - **Spotify and Plex:** play, pause and skip. Each shows while its app is open.
 - **Sound:** pick an output and set its volume. Monitors need the audio permission; nothing is recorded.
+- **Apps:** set the volume of each app that plays sound, or mute it.
 - **Microphone:** pick a microphone, set its level or mute it.
 - **Brightness:** changes the monitor itself, or dims the picture if the monitor doesn't respond.
 - **Volume keys:** makes the keyboard's volume keys work on monitors. Needs the Accessibility permission.

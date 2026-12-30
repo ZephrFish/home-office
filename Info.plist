@@ -23,6 +23,6 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Home Office uses this for its Spotify play, pause and skip buttons.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Your monitors have no volume control that macOS can use. Home Office lowers the sound on its way to them. Nothing is recorded or stored.</string>
+	<string>Home Office uses this to set the volume of apps, and of monitors that macOS can't control. Nothing is recorded or stored.</string>
 </dict>
 </plist>

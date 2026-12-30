@@ -21,16 +21,25 @@ private final class GainCell: Sendable {
     }
 }
 
-/// Volume for an output device that has none of its own.
+/// Volume for what some or all processes play on an output device.
 ///
-/// While an engine exists, everything other processes send to the device is diverted into a tap.
+/// While an engine exists, everything those processes send to the device is diverted into a tap.
 /// While it runs, the diverted audio is scaled and played on the device; stopped means silent.
 /// Requires audio capture permission: without it the tap delivers silence.
 final class GainEngine {
+    /// The processes an engine controls.
+    enum Source: Equatable {
+        case only(Set<AudioObjectID>)
+        case allExcept(Set<AudioObjectID>)
+    }
+
     static let aggregatePrefix = "local.zephr.homeoffice."
     /// Running audio keeps the Mac awake, so stop soon after playback does.
     private static let stopDelay: TimeInterval = 3
 
+    private let ownProcess: AudioObjectID
+    private let description: CATapDescription
+    private var source: Source
     private let cell: GainCell
     private let current: UnsafeMutablePointer<Float>
     private var tap = AudioObjectID(kAudioObjectUnknown)
@@ -39,16 +48,21 @@ final class GainEngine {
     private var isRunning = false
     private var pendingStop: DispatchWorkItem?
 
-    init(deviceUID: String, gain: Float) throws {
+    init(deviceUID: String, source: Source, gain: Float) throws {
+        guard let own = HAL.ownProcess() else {
+            throw AudioError(step: "Finding own audio process", status: kAudioHardwareBadObjectError)
+        }
+        ownProcess = own
+        self.source = source
         cell = GainCell(gain)
         current = .allocate(capacity: 1)
         current.initialize(to: gain)
 
-        // Tapping our own output would mute it.
-        guard let own = HAL.ownProcess() else {
-            throw AudioError(step: "Finding own audio process", status: kAudioHardwareBadObjectError)
+        let processes = Self.processes(source, own: own)
+        description = switch source {
+        case .only: CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
+        case .allExcept: CATapDescription(excludingProcesses: processes, deviceUID: deviceUID, stream: 0)
         }
-        let description = CATapDescription(excludingProcesses: [own], deviceUID: deviceUID, stream: 0)
         description.name = "Home Office volume"
         description.isPrivate = true
         description.muteBehavior = .muted
@@ -82,6 +96,24 @@ final class GainEngine {
     }
 
     func setGain(_ gain: Float) { cell.value = gain }
+
+    /// Changes which processes are controlled; the kind of source has to stay the same.
+    func setSource(_ source: Source) throws {
+        guard source != self.source else { return }
+        description.processes = Self.processes(source, own: ownProcess)
+        try check(
+            HAL.set(tap, HAL.address(kAudioTapPropertyDescription), Unmanaged.passUnretained(description)),
+            "Updating audio tap")
+        self.source = source
+    }
+
+    private static func processes(_ source: Source, own: AudioObjectID) -> [AudioObjectID] {
+        switch source {
+        case .only(let processes): processes.sorted()
+        // Tapping our own output would mute it.
+        case .allExcept(let processes): processes.union([own]).sorted()
+        }
+    }
 
     func setRunning(_ run: Bool) throws {
         if run {

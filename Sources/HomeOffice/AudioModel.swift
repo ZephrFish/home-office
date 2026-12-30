@@ -17,14 +17,34 @@ final class AudioModel {
         var muted: Bool
     }
 
+    struct AppVolume: Identifiable {
+        let app: AudioApp
+        var volume: Float
+        var muted: Bool
+
+        var id: String { app.id }
+        var isAdjusted: Bool { muted || volume < 1 }
+    }
+
+    /// `app` is nil for the engine that handles everything else on the device.
+    private struct EngineKey: Hashable {
+        let device: String
+        let app: String?
+    }
+
     private(set) var outputs: [Endpoint] = []
     private(set) var inputs: [Endpoint] = []
+    /// Running apps that have played something or whose volume was changed.
+    private(set) var apps: [AppVolume] = []
     private(set) var defaultOutput: AudioObjectID?
     private(set) var defaultInput: AudioObjectID?
     private(set) var permission = CapturePermission.current
     private(set) var error: String?
 
-    @ObservationIgnored private var engines: [String: GainEngine] = [:] {
+    @ObservationIgnored private let processReader = AudioProcessReader()
+    @ObservationIgnored private var processes: [AudioProcess] = []
+    @ObservationIgnored private var heardApps: Set<String> = []
+    @ObservationIgnored private var engines: [EngineKey: GainEngine] = [:] {
         didSet { updatePlaybackCheck() }
     }
     @ObservationIgnored private var playbackCheck: Timer?
@@ -79,6 +99,20 @@ final class AudioModel {
         guard let index = inputs.firstIndex(where: { $0.id == id }) else { return }
         inputs[index].muted = muted
         apply(inputs[index], scope: kAudioObjectPropertyScopeInput)
+    }
+
+    func setAppVolume(_ volume: Float, for id: String) {
+        guard let index = apps.firstIndex(where: { $0.id == id }) else { return }
+        apps[index].volume = volume
+        UserDefaults.standard.set(volume, forKey: "app.volume." + id)
+        syncEngines()
+    }
+
+    func setAppMuted(_ muted: Bool, for id: String) {
+        guard let index = apps.firstIndex(where: { $0.id == id }) else { return }
+        apps[index].muted = muted
+        UserDefaults.standard.set(muted, forKey: "app.muted." + id)
+        syncEngines()
     }
 
     /// The output in use, if macOS itself can't change its volume but this app can.
@@ -169,11 +203,11 @@ final class AudioModel {
         deviceListeners = []
         for (endpoints, scope) in [(outputs, kAudioObjectPropertyScopeOutput), (inputs, kAudioObjectPropertyScopeInput)] {
             for endpoint in endpoints {
-                if endpoint.control == .software {
+                if scope == kAudioObjectPropertyScopeOutput {
                     let rate = HAL.address(kAudioDevicePropertyNominalSampleRate)
                     deviceListeners.append(HALListener(endpoint.id, rate) { [weak self] in self?.rebuildEngines() })
-                    continue
                 }
+                if endpoint.control == .software { continue }
                 var addresses = Self.volumeElements(endpoint.id, scope).map {
                     HAL.address(kAudioDevicePropertyVolumeScalar, scope, $0)
                 }
@@ -206,64 +240,107 @@ final class AudioModel {
         watchProcesses()
     }
 
-    /// An engine exists only for a device that needs attenuating, and runs only while something plays on it.
-    private func syncEngines() {
-        let needed = permission == .granted
-            ? outputs.filter { $0.control == .software && ($0.muted || $0.volume < 1) } : []
-        let uids = Set(needed.map(\.uid))
-        engines = engines.filter { uids.contains($0.key) }
-        error = nil
-        guard !needed.isEmpty else { return }
-
-        let busy = busyDevices()
-        for endpoint in needed {
-            let gain = endpoint.volume * endpoint.volume  // closer to perceived loudness than linear
-            do {
-                let engine = try engines[endpoint.uid] ?? GainEngine(deviceUID: endpoint.uid, gain: gain)
-                engines[endpoint.uid] = engine
-                engine.setGain(endpoint.muted ? 0 : gain)
-                try engine.setRunning(!endpoint.muted && busy.contains(endpoint.id))
-            } catch {
-                // Dropping the engine returns the device to full volume instead of leaving it silent.
-                engines[endpoint.uid] = nil
-                self.error = "\(endpoint.name): \(error.localizedDescription)"
-            }
-        }
+    private struct Need {
+        let source: GainEngine.Source
+        let gain: Float
+        let isPlaying: Bool
     }
 
-    private func busyDevices() -> Set<AudioObjectID> {
-        let own = HAL.ownProcess()
-        var busy: Set<AudioObjectID> = []
-        for process in HAL.objects(HAL.system, HAL.address(kAudioHardwarePropertyProcessObjectList)) where process != own {
-            guard HAL.value(process, HAL.address(kAudioProcessPropertyIsRunningOutput), as: UInt32.self) == 1 else { continue }
-            busy.formUnion(HAL.objects(process, HAL.address(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput)))
+    /// Engines exist only for what needs attenuating, and run only while it plays.
+    private func syncEngines() {
+        var failure: String?
+        var needs: [EngineKey: Need] = [:]
+        if permission == .granted {
+            for output in outputs { needs.merge(self.needs(output)) { first, _ in first } }
         }
-        return busy
+        // Apps first, then the rest, then removals: when an app moves between engines it is
+        // briefly handled twice rather than heard at full volume.
+        for (key, need) in needs.sorted(by: { $0.key.app != nil && $1.key.app == nil }) {
+            do {
+                let engine = try engines[key] ?? GainEngine(deviceUID: key.device, source: need.source, gain: need.gain)
+                engines[key] = engine
+                try engine.setSource(need.source)
+                engine.setGain(need.gain)
+                try engine.setRunning(need.isPlaying && need.gain > 0)
+            } catch {
+                // Dropping the engine returns to full volume instead of leaving silence.
+                engines[key] = nil
+                failure = error.localizedDescription
+            }
+        }
+        if engines.keys.contains(where: { needs[$0] == nil }) {
+            engines = engines.filter { needs[$0.key] != nil }
+        }
+        if error != failure { error = failure }
+    }
+
+    private func needs(_ output: Endpoint) -> [EngineKey: Need] {
+        // Squared levels are closer to perceived loudness than linear ones.
+        let outputGain = output.control != .software ? 1 : output.muted ? 0 : output.volume * output.volume
+        var needs: [EngineKey: Need] = [:]
+        var separate: Set<AudioObjectID> = []
+        for app in apps where app.isAdjusted {
+            let own = processes.filter { $0.app?.id == app.id }
+            let isPlaying = own.contains { $0.devices.contains(output.id) }
+            guard !own.isEmpty, isPlaying || output.id == defaultOutput else { continue }
+            let ids = Set(own.map(\.id))
+            separate.formUnion(ids)
+            needs[EngineKey(device: output.uid, app: app.id)] = Need(
+                source: .only(ids), gain: app.muted ? 0 : app.volume * app.volume * outputGain, isPlaying: isPlaying)
+        }
+        if outputGain < 1 {
+            needs[EngineKey(device: output.uid, app: nil)] = Need(
+                source: .allExcept(separate), gain: outputGain,
+                isPlaying: processes.contains { $0.devices.contains(output.id) && !separate.contains($0.id) })
+        }
+        return needs
+    }
+
+    private func readProcesses() {
+        processes = processReader.read()
+        var running: [String: AudioApp] = [:]
+        for process in processes {
+            guard let app = process.app else { continue }
+            running[app.id] = app
+            if !process.devices.isEmpty { heardApps.insert(app.id) }
+        }
+        let defaults = UserDefaults.standard
+        let listed = running.values.map { app in
+            AppVolume(
+                app: app, volume: defaults.object(forKey: "app.volume." + app.id) as? Float ?? 1,
+                muted: defaults.bool(forKey: "app.muted." + app.id))
+        }
+        .filter { $0.isAdjusted || heardApps.contains($0.id) }
+        .sorted { $0.app.name.localizedStandardCompare($1.app.name) == .orderedAscending }
+        if listed.map(\.id) != apps.map(\.id) { apps = listed }
+    }
+
+    private func processesChanged() {
+        readProcesses()
+        syncEngines()
     }
 
     private func watchProcesses() {
-        let own = HAL.ownProcess()
-        let processes = HAL.objects(HAL.system, HAL.address(kAudioHardwarePropertyProcessObjectList)).filter { $0 != own }
-        let current = Set(processes)
+        processesChanged()
+        let current = Set(processes.map(\.id))
         processListeners = processListeners.filter { current.contains($0.key) }
-        for process in processes where processListeners[process] == nil {
+        for process in current where processListeners[process] == nil {
             processListeners[process] = [
                 // IsRunningOutput can be read but never notifies.
                 HAL.address(kAudioProcessPropertyIsRunning),
                 HAL.address(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput),
-            ].map { HALListener(process, $0) { [weak self] in self?.syncEngines() } }
+            ].map { HALListener(process, $0) { [weak self] in self?.processesChanged() } }
         }
-        syncEngines()
     }
 
-    /// An idle engine silences its device, so a missed notification must not go unnoticed.
+    /// An idle engine silences what it controls, so a missed notification must not go unnoticed.
     private func updatePlaybackCheck() {
         if engines.isEmpty {
             playbackCheck?.invalidate()
             playbackCheck = nil
         } else if playbackCheck == nil {
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.syncEngines() }
+                MainActor.assumeIsolated { self?.processesChanged() }
             }
             RunLoop.main.add(timer, forMode: .common)
             playbackCheck = timer
