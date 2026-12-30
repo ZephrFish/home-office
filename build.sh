@@ -10,6 +10,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
 cp "$(swift build -c release --show-bin-path)/HomeOffice" "$app/Contents/MacOS/"
-# Without a signing identity, macOS asks for the app's permissions again after every change.
-codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"
+# Without the certificate from setup-signing.sh, macOS asks for the app's permissions again after every change.
+identity="Home Office Local Signing"
+security find-certificate -c "$identity" >/dev/null 2>&1 || identity=-
+codesign --force --sign "$identity" "$app"
 echo "Built $app"

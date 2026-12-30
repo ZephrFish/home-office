@@ -25,4 +25,4 @@ The widget sits on your desktop. The slider icon in the menu bar opens the same 
 - **Volume keys:** makes the keyboard's volume keys work on monitors. Needs the Accessibility permission.
 - **Gear menu:** open at login, hide from the desktop, or quit.
 
-macOS asks for permissions again after you rebuild a changed version.
+Changing the code? Run `./setup-signing.sh` once first, or macOS asks for the permissions again after each rebuild.
