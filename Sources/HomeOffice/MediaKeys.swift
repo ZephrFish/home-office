@@ -124,7 +124,7 @@ final class MediaKeys {
     }
 
     private func changeBrightness(_ press: Press, by step: Double) -> Bool {
-        guard let pointed = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }),
+        guard let pointed = NSScreen.withPointer,
               let screen = displays.screens.first(where: { $0.display == pointed.displayID }) else { return false }
         guard press.isDown else { return true }
         let brightness = min(max(screen.brightness + step, 0), 1)
@@ -152,6 +152,9 @@ final class MediaKeys {
 }
 
 extension NSScreen {
+    static var withPointer: NSScreen? {
+        screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+    }
     var displayID: CGDirectDisplayID? {
         deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     }

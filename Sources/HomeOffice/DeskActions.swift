@@ -10,25 +10,22 @@ enum DeskActions {
         return true
     }
 
-    /// Seconds since the keyboard, mouse or trackpad was last touched, even if nothing moved.
-    static var idleTime: TimeInterval {
-        // All bits set stands for any kind of input.
-        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
-    }
-
-    /// Any input turns the screens back on, so this first waits for the hand to leave the trackpad.
-    /// Gives up if that takes too long.
-    static func waitForPause(of pause: TimeInterval = 2, timeout: TimeInterval = 15) async -> Bool {
-        let start = Date()
-        while idleTime < pause {
-            guard Date().timeIntervalSince(start) < timeout else { return false }
-            try? await Task.sleep(for: .milliseconds(200))
+    /// A hand still on the trackpad turns the screens back on, so this repeats until they stay off for
+    /// a few seconds. After five attempts, someone clearly wants them on.
+    static func turnScreensOff() async -> Bool {
+        for _ in 0..<5 {
+            guard await Command.run("/usr/bin/pmset", ["displaysleepnow"]).status == 0 else { return false }
+            if await screensStayOff(for: 3) { break }
         }
         return true
     }
 
-    static func turnScreensOff() async -> Bool {
-        await Command.run("/usr/bin/pmset", ["displaysleepnow"]).status == 0
+    private static func screensStayOff(for seconds: Int) async -> Bool {
+        for _ in 0..<seconds {
+            try? await Task.sleep(for: .seconds(1))
+            if CGDisplayIsAsleep(CGMainDisplayID()) == 0 { return false }
+        }
+        return true
     }
 
     struct Volume: Equatable {

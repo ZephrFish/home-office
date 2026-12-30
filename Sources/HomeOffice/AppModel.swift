@@ -50,6 +50,7 @@ final class AppModel {
     @ObservationIgnored private let hotKeys = HotKeys()
     /// What to run once the current mode ends.
     @ObservationIgnored private var ending: (mode: String, shortcut: String)?
+    @ObservationIgnored private var isTurningScreensOff = false
     @ObservationIgnored private var triggers = ModeTriggers()
     /// Modes that switched on by themselves, with the settings from before.
     @ObservationIgnored private var automatic: [ModeTriggers.Cause: (before: DeskMode, applied: DeskMode)] = [:]
@@ -220,8 +221,14 @@ final class AppModel {
     }
 
     func turnScreensOff() async {
-        hud.show("display", .message("Let go to turn screens off"))
-        guard await DeskActions.waitForPause() else { return }
+        guard !isTurningScreensOff else { return }
+        isTurningScreensOff = true
+        defer { isTurningScreensOff = false }
+        // Time to take the hand off the trackpad.
+        for seconds in [3, 2, 1] {
+            hud.show("display", .message("Screens off in \(seconds)…"), on: .withPointer)
+            try? await Task.sleep(for: .seconds(1))
+        }
         if await !DeskActions.turnScreensOff() {
             hud.show("exclamationmark.triangle.fill", .message("Couldn’t turn the screens off"))
         }
