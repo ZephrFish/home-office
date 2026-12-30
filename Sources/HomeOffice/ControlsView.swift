@@ -6,11 +6,7 @@ struct ControlsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ModesSection(model: model)
-            if model.layout.isEditing {
-                LayoutEditor(layout: model.layout)
-            } else {
-                ForEach(model.layout.visible, content: section)
-            }
+            ForEach(model.layout.visible, content: section)
         }
         .padding(16)
         .frame(width: 320)
@@ -31,41 +27,93 @@ struct ControlsView: View {
         case .apps: AppsSection(audio: model.audio)
         case .microphone: InputSection(audio: model.audio)
         case .brightness: DisplaySection(displays: model.displays)
-        case .batteries: BatterySection(accessories: model.system.accessories, alerts: model.batteryAlerts)
+        case .batteries:
+            BatterySection(accessories: model.system.accessories, alerts: model.batteryAlerts, notifier: model.notifier)
+        case .health: HealthSection(health: model.health)
         case .switches: SystemSection(model: model)
+        case .desk: DeskSection(model: model)
         }
     }
 }
 
-private struct LayoutEditor: View {
-    let layout: WidgetLayout
+private struct HealthSection: View {
+    let health: HealthModel
+    @AppStorage("expanded.health") private var isExpanded = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Sections").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Done") { layout.isEditing = false }.controlSize(.small)
-            }
-            ForEach(layout.order) { section in
-                HStack(spacing: 12) {
-                    Toggle(section.title, isOn: Binding(
-                        get: { !layout.hidden.contains(section) }, set: { layout.setHidden(!$0, section) }))
-                    Spacer()
-                    move(section, by: -1, "chevron.up", "Move \(section.title) up")
-                    move(section, by: 1, "chevron.down", "Move \(section.title) down")
+            SectionHeader(title: "Mac health", isExpanded: $isExpanded)
+            if isExpanded {
+                Grid(alignment: .leading, verticalSpacing: 8) {
+                    GridRow {
+                        item(
+                            "Processor", symbol: "cpu", "CPU \(percent(health.rates?.processor))",
+                            isHigh: (health.rates?.processor ?? 0) > 0.9)
+                        item(
+                            "Memory", symbol: "memorychip", "Memory \(percent(health.memory))",
+                            isHigh: (health.memory ?? 0) > 0.9)
+                    }
+                    GridRow {
+                        item(
+                            "Disk space", symbol: "internaldrive",
+                            "\(health.freeDisk?.formatted(.byteCount(style: .file)) ?? "–") free",
+                            isHigh: health.freeDisk.map { HealthModel.isLow($0, limit: health.diskLimit, wasLow: false) } ?? false)
+                        item(
+                            "Network", symbol: "network",
+                            "↓\(speed(health.rates?.received)) ↑\(speed(health.rates?.sent)) MB/s", isHigh: false)
+                    }
+                }
+                .font(.callout)
+                // Runs only while the section is open.
+                .task {
+                    while !Task.isCancelled {
+                        await health.sample()
+                        try? await Task.sleep(for: .seconds(3))
+                    }
                 }
             }
         }
     }
 
-    private func move(_ section: WidgetSection, by offset: Int, _ symbol: String, _ label: String) -> some View {
-        Button { layout.move(section, by: offset) } label: {
-            Image(systemName: symbol).frame(width: 20, height: 20).contentShape(.rect).accessibilityLabel(label)
+    private func percent(_ value: Double?) -> String {
+        value?.formatted(.percent.precision(.fractionLength(0))) ?? "–"
+    }
+
+    /// Megabytes, short enough for half a row.
+    private func speed(_ bytes: Double?) -> String {
+        guard let bytes else { return "–" }
+        return (bytes / 1e6).formatted(.number.precision(.fractionLength(bytes < 10e6 ? 1 : 0)))
+    }
+
+    private func item(_ name: String, symbol: String, _ value: String, isHigh: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).frame(width: 20).foregroundStyle(.secondary)
+            Text(value).monospacedDigit().lineLimit(1).foregroundStyle(isHigh ? .red : .primary)
         }
-        .buttonStyle(.plain)
-        .disabled(!layout.canMove(section, by: offset))
-        .help(label)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(name)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name): \(value)")
+    }
+}
+
+private struct DeskSection: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            button("Lock", symbol: "lock.fill", help: "Lock the Mac") { model.lock() }
+            button("Screens", symbol: "display", help: "Turn the screens off") { Task { await model.turnScreensOff() } }
+            button("Eject", symbol: "eject.fill", help: "Eject all drives that aren’t in use") {
+                Task { await model.ejectDrives() }
+            }
+        }
+    }
+
+    private func button(_ title: String, symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: symbol).frame(maxWidth: .infinity) }
+            .help(help)
+            .accessibilityLabel(help)
     }
 }
 
@@ -189,6 +237,7 @@ private struct MeetingSection: View {
 private struct BatterySection: View {
     let accessories: [SystemModel.Accessory]
     let alerts: BatteryAlerts
+    let notifier: Notifier
     @Environment(\.openURL) private var openURL
     @AppStorage("expanded.batteries") private var isExpanded = true
 
@@ -213,11 +262,11 @@ private struct BatterySection: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
-                    if alerts.isOn, alerts.status == .notDetermined {
+                    if alerts.isOn, notifier.status == .notDetermined {
                         permission("Get an alert when one runs low.", "Allow…") {
-                            Task { await alerts.requestPermission() }
+                            Task { await notifier.requestPermission() }
                         }
-                    } else if alerts.isOn, alerts.status == .denied {
+                    } else if alerts.isOn, notifier.status == .denied {
                         permission("Low battery alerts need notifications.", "Settings…") {
                             openURL(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
                         }
@@ -258,15 +307,7 @@ private struct ModeEditor: View {
                 Toggle("Every day at", isOn: Binding(
                     get: { triggers.time != nil }, set: { set(\.time, $0 ? 9 * 60 : nil) }))
                 if let time = triggers.time {
-                    DatePicker("Time", selection: Binding(
-                        get: {
-                            Calendar.current.date(bySettingHour: time / 60, minute: time % 60, second: 0, of: Date()) ?? Date()
-                        },
-                        set: {
-                            let parts = Calendar.current.dateComponents([.hour, .minute], from: $0)
-                            set(\.time, (parts.hour ?? 0) * 60 + (parts.minute ?? 0))
-                        }), displayedComponents: .hourAndMinute)
-                        .labelsHidden()
+                    TimeField(title: "Time", minutes: Binding(get: { time }, set: { set(\.time, $0) }))
                 }
             }
             if triggers.time != nil {
@@ -388,15 +429,7 @@ private struct SettingsMenu: View {
     var body: some View {
         Menu {
             Toggle("Show on Desktop", isOn: Binding(get: { model.showsPanel }, set: { model.showsPanel = $0 }))
-            Button("Choose Sections…") { model.layout.isEditing = true }
-            Toggle("Low Battery Alerts", isOn: Binding(
-                get: { model.batteryAlerts.isOn }, set: { model.batteryAlerts.isOn = $0 }))
-            Toggle(
-                model.muteShortcut.isTaken
-                    ? "Mute Mic with \(MuteShortcut.keys) (used by another app)" : "Mute Mic with \(MuteShortcut.keys)",
-                isOn: Binding(get: { model.muteShortcut.isOn }, set: { model.muteShortcut.isOn = $0 }))
-            Toggle("Open at Login", isOn: Binding(
-                get: { model.system.opensAtLogin }, set: model.system.setOpensAtLogin))
+            Button("Settings…") { model.onShowSettings() }
             Divider()
             Button("Quit Home Office") { NSApp.terminate(nil) }
         } label: {
@@ -621,7 +654,7 @@ private struct DisplaySection: View {
                         LevelRow(
                             label: "\(screen.name) brightness", level: screen.brightness, symbol: "sun.max.fill", muted: nil,
                             setLevel: { displays.setBrightness($0, for: screen.id) }, setMuted: { _ in })
-                        if screen.dimmed != nil {
+                        if screen.isDimmed {
                             HStack {
                                 Text("Dims the picture because the monitor isn’t answering brightness commands.")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -683,14 +716,14 @@ private struct SystemSection: View {
             }
             row("Keep awake", isOn: Binding(get: { model.system.isAwake }, set: model.system.setAwake))
             row("Volume keys control monitors", isOn: Binding(
-                get: { model.volumeKeys.isOn }, set: { model.volumeKeys.isOn = $0 }))
-            if model.volumeKeys.needsPermission {
+                get: { model.mediaKeys.controlsVolume }, set: { model.mediaKeys.controlsVolume = $0 }))
+            if model.mediaKeys.needsPermission {
                 HStack {
                     Text("Needs Accessibility permission to see the keys.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Allow…") { model.volumeKeys.requestPermission() }.controlSize(.small)
+                    Button("Allow…") { model.mediaKeys.requestPermission() }.controlSize(.small)
                 }
             }
         }

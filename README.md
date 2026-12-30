@@ -4,20 +4,21 @@ A Mac desktop widget for sound, screens and desk settings. It also works with mo
 
 <img src="docs/screenshot.png" width="320" alt="The Home Office widget">
 
-## Build
+## Install
 
 Needs macOS 26 or later and [Xcode](https://apps.apple.com/app/xcode/id497799835).
 
 ```sh
-./build.sh
-open "build/Home Office.app"
+./install.sh
 ```
+
+This builds the app, puts it in Applications and opens it. Run it again to update.
 
 ## Use
 
 The widget sits on your desktop. The slider icon in the menu bar opens the same controls.
 
-- **Sections:** click a title to collapse or expand it. Gear menu › **Choose Sections** hides or reorders them.
+- **Sections:** click a title to collapse or expand it.
 - **Modes:** press **+** to save the current settings, then click a mode to bring them back. Right-click to update or delete.
 - **Automatic modes:** right-click a mode › **Automation and Windows** to switch when a call starts, a device connects or at a set time. When the call or connection ends, your earlier settings return. It can also open and arrange your windows.
 - **Mic and camera:** shows which app is using a microphone and which camera is on.
@@ -28,9 +29,19 @@ The widget sits on your desktop. The slider icon in the menu bar opens the same 
 - **Apps:** set the volume of each app that plays sound, or mute it.
 - **Microphone:** pick a microphone, set its level or mute it. **⌃⌥⌘M** mutes from any app; the menu bar icon shows it.
 - **Brightness:** changes the monitor itself, or dims the picture if the monitor doesn't respond.
-- **Batteries:** trackpad, keyboard, mouse and headphones, with an alert at 20%.
+- **Batteries:** trackpad, keyboard, mouse and headphones.
+- **Mac health:** processor, memory, free disk space and network speed.
 - **Dark mode:** switches the Mac and every app that follows it.
-- **Volume keys:** makes the keyboard's volume keys work on monitors. Needs the Accessibility permission.
-- **Gear menu:** choose sections, open at login, hide from the desktop, or quit.
+- **Lock, Screens and Eject:** lock the Mac, turn the screens off, or eject all drives that aren't in use.
+
+## Settings
+
+Gear menu › **Settings**:
+
+- **General:** open at login, and make the volume and brightness keys work on monitors. The keys need the Accessibility permission.
+- **Widget:** hide or reorder sections.
+- **Modes:** give a mode a shortcut from **⌃⌥⌘1** to **⌃⌥⌘9**, or let it run shortcuts from the Shortcuts app, such as one that turns on Do Not Disturb.
+- **Alerts:** upcoming meetings, breaks, a nearly full disk and low batteries.
+- **Evening:** dim the monitors from sunset to sunrise or at set times.
 
 Changing the code? Run `./setup-signing.sh` once first, or macOS asks for the permissions again after each rebuild.

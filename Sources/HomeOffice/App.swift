@@ -19,10 +19,12 @@ struct HomeOfficeApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var panel: DesktopPanel?
+    private var settings: NSWindow?
     private var rescan: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.onPanelChange = { [weak self] in self?.showPanel($0) }
+        model.onShowSettings = { [weak self] in self?.showSettings() }
         showPanel(model.showsPanel)
         model.start()
 
@@ -40,6 +42,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .seconds(3))
             if !Task.isCancelled { await model.displays.rescan() }
         }
+    }
+
+    /// A window of its own, since SwiftUI's settings can't be opened from the desktop panel.
+    private func showSettings() {
+        if settings == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
+            window.title = "Home Office Settings"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            settings = window
+        }
+        NSApp.activate()
+        settings?.makeKeyAndOrderFront(nil)
     }
 
     private func showPanel(_ show: Bool) {

@@ -39,6 +39,11 @@ struct DeskMode: Codable, Identifiable, Equatable {
     var isDark: Bool?
     var windows: [WindowSlot]?
     var triggers: Triggers?
+    /// The digit that switches to the mode, together with ⌃⌥⌘.
+    var key: Int?
+    /// Names of shortcuts in the Shortcuts app.
+    var startShortcut: String?
+    var endShortcut: String?
 
     var id: String { name }
 

@@ -1,16 +1,9 @@
+import Foundation
 import Observation
-import UserNotifications
 
 /// Notifies once when the battery of an accessory runs low.
 @MainActor @Observable
 final class BatteryAlerts {
-    /// Shows notifications even while this app is in front.
-    private final class Presenter: NSObject, UNUserNotificationCenterDelegate {
-        func userNotificationCenter(
-            _ center: UNUserNotificationCenter, willPresent notification: UNNotification
-        ) async -> UNNotificationPresentationOptions { [.banner, .sound] }
-    }
-
     struct Alert: Equatable {
         let accessory: String
         let message: String
@@ -18,38 +11,25 @@ final class BatteryAlerts {
 
     private nonisolated static let threshold = 20
 
-    private(set) var status: UNAuthorizationStatus?
-
     var isOn = UserDefaults.standard.object(forKey: "batteryAlerts") as? Bool ?? true {
         didSet { UserDefaults.standard.set(isOn, forKey: "batteryAlerts") }
     }
 
-    @ObservationIgnored private let presenter = Presenter()
+    @ObservationIgnored private let notifier: Notifier
 
-    func start() async {
-        UNUserNotificationCenter.current().delegate = presenter
-        await readStatus()
-    }
-
-    func requestPermission() async {
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-        await readStatus()
+    init(notifier: Notifier) {
+        self.notifier = notifier
     }
 
     func check(_ accessories: [SystemModel.Accessory]) async {
-        await readStatus()
-        guard isOn, status == .authorized else { return }
+        guard isOn, notifier.status == .authorized else { return }
         let key = "lowBatteries"
         let known = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
         let (alerts, low) = Self.alerts(for: accessories, known: known)
         UserDefaults.standard.set(low.sorted(), forKey: key)
         for alert in alerts {
-            let content = UNMutableNotificationContent()
-            content.title = "\(alert.accessory) battery is low"
-            content.body = alert.message
-            content.sound = .default
-            try? await UNUserNotificationCenter.current().add(
-                UNNotificationRequest(identifier: alert.accessory, content: content, trigger: nil))
+            await notifier.send(
+                id: alert.accessory, title: "\(alert.accessory) battery is low", message: alert.message)
         }
     }
 
@@ -73,9 +53,5 @@ final class BatteryAlerts {
             if !parts.isEmpty { alerts.append(Alert(accessory: accessory.name, message: parts.joined(separator: ", "))) }
         }
         return (alerts, low)
-    }
-
-    private func readStatus() async {
-        status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 }

@@ -2,10 +2,10 @@ import Carbon.HIToolbox
 import Foundation
 import Observation
 
-/// Mutes and unmutes the microphones from any app. Carbon hot keys need no permission.
+/// Mutes and unmutes the microphones from any app.
 @MainActor @Observable
 final class MuteShortcut {
-    static let keys = "⌃⌥⌘M"
+    static let keys = HotKeys.modifiers + "M"
 
     /// Another app already uses the keys.
     private(set) var isTaken = false
@@ -19,33 +19,21 @@ final class MuteShortcut {
 
     @ObservationIgnored private let audio: AudioModel
     @ObservationIgnored private let hud: HUD
-    @ObservationIgnored private var hotKey: EventHotKeyRef?
-    @ObservationIgnored private var handler: EventHandlerRef?
+    @ObservationIgnored private let hotKeys: HotKeys
 
-    init(audio: AudioModel, hud: HUD) {
+    init(audio: AudioModel, hud: HUD, hotKeys: HotKeys) {
         self.audio = audio
         self.hud = hud
+        self.hotKeys = hotKeys
     }
 
     func update() {
-        if let hotKey { UnregisterEventHotKey(hotKey) }
-        hotKey = nil
-        isTaken = false
-        guard isOn else { return }
-        if handler == nil { installHandler() }
-        let status = RegisterEventHotKey(
-            UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x484F_4D4D, id: 1),
-            GetApplicationEventTarget(), 0, &hotKey)
-        isTaken = status != noErr
-    }
-
-    private func installHandler() {
-        var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
-            let shortcut = Unmanaged<MuteShortcut>.fromOpaque(context!).takeUnretainedValue()
-            MainActor.assumeIsolated { shortcut.toggle() }
-            return noErr
-        }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        if isOn {
+            isTaken = !hotKeys.set(kVK_ANSI_M) { [weak self] in self?.toggle() }
+        } else {
+            hotKeys.remove(kVK_ANSI_M)
+            isTaken = false
+        }
     }
 
     private func toggle() {

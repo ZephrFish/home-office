@@ -124,10 +124,7 @@ private final class Dimmer {
     }
 
     func dim(_ display: CGDirectDisplayID, to level: Double) {
-        let key = NSDeviceDescriptionKey("NSScreenNumber")
-        guard level < 1, let screen = NSScreen.screens.first(where: {
-            $0.deviceDescription[key] as? CGDirectDisplayID == display
-        }) else {
+        guard level < 1, let screen = NSScreen.screens.first(where: { $0.displayID == display }) else {
             covers.removeValue(forKey: display)?.orderOut(nil)
             return
         }
@@ -163,8 +160,9 @@ final class DisplayModel {
     struct Screen: Identifiable {
         let id: String
         let name: String
-        /// Set when the monitor doesn't answer and its picture is dimmed instead.
-        let dimmed: CGDirectDisplayID?
+        let display: CGDirectDisplayID?
+        /// The monitor doesn't answer, so its picture is dimmed instead.
+        let isDimmed: Bool
         var brightness: Double
     }
 
@@ -181,15 +179,17 @@ final class DisplayModel {
         isScanning = true
         let monitors = await ddc.scan()
         screens = monitors.compactMap { monitor in
+            let display = Dimmer.display(edidID: monitor.id)
             if let brightness = monitor.brightness {
-                return Screen(id: monitor.id, name: monitor.name, dimmed: nil, brightness: brightness)
+                return Screen(
+                    id: monitor.id, name: monitor.name, display: display, isDimmed: false, brightness: brightness)
             }
-            guard let display = Dimmer.display(edidID: monitor.id) else { return nil }
+            guard let display else { return nil }
             let level = UserDefaults.standard.object(forKey: "dim." + monitor.id) as? Double ?? 1
             dimmer.dim(display, to: level)
-            return Screen(id: monitor.id, name: monitor.name, dimmed: display, brightness: level)
+            return Screen(id: monitor.id, name: monitor.name, display: display, isDimmed: true, brightness: level)
         }
-        dimmer.removeAll(except: Set(screens.compactMap(\.dimmed)))
+        dimmer.removeAll(except: Set(screens.filter(\.isDimmed).compactMap(\.display)))
         isScanning = false
     }
 
@@ -197,7 +197,7 @@ final class DisplayModel {
     func setBrightness(_ value: Double, for id: String) {
         guard let index = screens.firstIndex(where: { $0.id == id }) else { return }
         screens[index].brightness = value
-        if let display = screens[index].dimmed {
+        if screens[index].isDimmed, let display = screens[index].display {
             UserDefaults.standard.set(value, forKey: "dim." + id)
             dimmer.dim(display, to: value)
             return

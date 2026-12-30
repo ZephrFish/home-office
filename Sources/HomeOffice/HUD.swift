@@ -43,9 +43,9 @@ final class HUD {
         return panel
     }()
 
-    func show(_ symbol: String, _ detail: Detail) {
+    func show(_ symbol: String, _ detail: Detail, on screen: NSScreen? = nil) {
         host.rootView = Content(symbol: symbol, detail: detail)
-        if let area = NSScreen.main?.visibleFrame {
+        if let area = (screen ?? NSScreen.main)?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: area.midX - panel.frame.width / 2, y: area.maxY - panel.frame.height - 16))
         }
         panel.orderFrontRegardless()

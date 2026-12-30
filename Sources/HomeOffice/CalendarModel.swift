@@ -8,6 +8,8 @@ struct Meeting: Equatable {
     let end: Date
     let link: URL?
 
+    var id: String { "\(start.timeIntervalSince1970)|\(title)" }
+
     /// The meeting to show: one about to start, else one going on, else the next one.
     static func next(in meetings: [Meeting], at now: Date) -> Meeting? {
         let open = meetings.filter { $0.end > now }.sorted { $0.start < $1.start }
@@ -71,6 +73,8 @@ final class CalendarModel {
     private(set) var status = EKEventStore.authorizationStatus(for: .event)
     private(set) var next: Meeting?
     private(set) var now = Date()
+    /// Called twice a minute with the meetings of the next 24 hours.
+    @ObservationIgnored var onRefresh: ([Meeting], Date) -> Void = { _, _ in }
 
     @ObservationIgnored private let store = EKEventStore()
 
@@ -100,7 +104,9 @@ final class CalendarModel {
             return
         }
         let day = store.predicateForEvents(withStart: now, end: now.addingTimeInterval(24 * 3600), calendars: nil)
-        next = Meeting.next(in: store.events(matching: day).compactMap(Self.meeting), at: now)
+        let meetings = store.events(matching: day).compactMap(Self.meeting)
+        next = Meeting.next(in: meetings, at: now)
+        onRefresh(meetings, now)
     }
 
     private static func meeting(_ event: EKEvent) -> Meeting? {

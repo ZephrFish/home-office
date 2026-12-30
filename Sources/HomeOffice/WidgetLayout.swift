@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum WidgetSection: String, CaseIterable, Identifiable {
-    case status, vpn, meeting, media, sound, apps, microphone, brightness, batteries, switches
+    case status, vpn, meeting, media, sound, apps, microphone, brightness, batteries, health, switches, desk
 
     var id: Self { self }
 
@@ -17,7 +17,9 @@ enum WidgetSection: String, CaseIterable, Identifiable {
         case .microphone: "Microphone"
         case .brightness: "Brightness"
         case .batteries: "Batteries"
+        case .health: "Mac health"
         case .switches: "Switches"
+        case .desk: "Lock, screens off and eject"
         }
     }
 }
@@ -25,8 +27,6 @@ enum WidgetSection: String, CaseIterable, Identifiable {
 /// Which sections the widget shows, and in what order.
 @MainActor @Observable
 final class WidgetLayout {
-    var isEditing = false
-
     private(set) var order = WidgetLayout.order(
         saved: UserDefaults.standard.stringArray(forKey: "sectionOrder") ?? []) {
         didSet { UserDefaults.standard.set(order.map(\.rawValue), forKey: "sectionOrder") }
