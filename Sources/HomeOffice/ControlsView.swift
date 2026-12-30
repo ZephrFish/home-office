@@ -65,11 +65,12 @@ private struct ModesSection: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84))], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))], spacing: 8) {
                     ForEach(model.modes) { mode in
                         Button { model.apply(mode) } label: {
                             Text(mode.name).lineLimit(1).frame(maxWidth: .infinity)
                         }
+                        .help(mode.name)
                         .contextMenu {
                             Button("Update to Current Settings") { model.saveMode(named: mode.name) }
                             Button("Delete", role: .destructive) { model.delete(mode) }
