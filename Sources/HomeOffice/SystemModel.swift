@@ -7,10 +7,16 @@ import ServiceManagement
 @MainActor @Observable
 final class SystemModel {
     struct Accessory: Identifiable {
-        let id: UInt64
+        struct Battery: Equatable {
+            /// Which part this is, if there are several.
+            let part: String?
+            let percent: Int
+        }
+
+        let id: String
         let name: String
         let symbol: String
-        let battery: Int
+        let batteries: [Battery]
     }
 
     private(set) var accessories: [Accessory] = []
@@ -42,11 +48,48 @@ final class SystemModel {
         opensAtLogin = SMAppService.mainApp.status == .enabled
     }
 
-    func refreshAccessories() {
+    func refreshAccessories() async {
+        let headphones = await Self.headphones()
+        accessories = headphones + Self.inputDevices()
+    }
+
+    /// Only this report has the batteries of headphones, with each earbud and the case.
+    private nonisolated static func headphones() async -> [Accessory] {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .utility).async {
+                let process = Process()
+                process.executableURL = URL(filePath: "/usr/sbin/system_profiler")
+                process.arguments = ["-json", "SPBluetoothDataType"]
+                let output = Pipe()
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                guard (try? process.run()) != nil else { return done.resume(returning: []) }
+                done.resume(returning: headphones(report: output.fileHandleForReading.readDataToEndOfFile()))
+            }
+        }
+    }
+
+    nonisolated static func headphones(report: Data) -> [Accessory] {
+        let root = try? JSONSerialization.jsonObject(with: report) as? [String: [[String: Any]]]
+        let connected = root?["SPBluetoothDataType"]?.first?["device_connected"] as? [[String: [String: Any]]] ?? []
+        return connected.flatMap { $0 }.compactMap { name, details in
+            guard ["Headphones", "Headset"].contains(details["device_minorType"] as? String) else { return nil }
+            let parts = [("Left", "L"), ("Right", "R"), ("Case", "Case"), ("Main", nil)] as [(String, String?)]
+            let batteries = parts.compactMap { key, part -> Accessory.Battery? in
+                guard let level = details["device_batteryLevel" + key] as? String,
+                      let percent = Int(level.prefix { $0.isNumber }) else { return nil }
+                return Accessory.Battery(part: part, percent: percent)
+            }
+            return batteries.isEmpty ? nil : Accessory(id: name, name: name, symbol: "headphones", batteries: batteries)
+        }
+        .sorted { $0.name < $1.name }
+    }
+
+    private static func inputDevices() -> [Accessory] {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(
             kIOMainPortDefault, IOServiceMatching("AppleDeviceManagementHIDEventService"), &iterator) == KERN_SUCCESS
-        else { return }
+        else { return [] }
         defer { IOObjectRelease(iterator) }
 
         var found: [Accessory] = []
@@ -62,8 +105,9 @@ final class SystemModel {
             let symbol = name.contains("Keyboard") ? "keyboard"
                 : name.contains("Trackpad") ? "rectangle.and.hand.point.up.left"
                 : name.contains("Mouse") ? "magicmouse" : "dot.radiowaves.right"
-            found.append(Accessory(id: id, name: name, symbol: symbol, battery: battery))
+            found.append(Accessory(
+                id: String(id), name: name, symbol: symbol, batteries: [.init(part: nil, percent: battery)]))
         }
-        accessories = found.sorted { $0.name < $1.name }
+        return found.sorted { $0.name < $1.name }
     }
 }

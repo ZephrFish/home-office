@@ -6,27 +6,102 @@ struct ControlsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ModesSection(model: model)
+            InUseRow(microphone: model.audio.microphoneUsers, camera: model.camera.active)
             if model.spotify.isRunning { SpotifySection(spotify: model.spotify) }
             if model.plex.isRunning { PlexSection(plex: model.plex) }
             OutputSection(audio: model.audio)
             AppsSection(audio: model.audio)
             InputSection(audio: model.audio)
             DisplaySection(displays: model.displays)
+            BatterySection(accessories: model.system.accessories)
             Divider()
             SystemSection(model: model)
         }
         .padding(16)
         .frame(width: 320)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { model.system.refreshAccessories() }
+        .task { await model.system.refreshAccessories() }
     }
 }
 
-private struct SectionTitle: View {
-    let text: String
-    init(_ text: String) { self.text = text }
+/// A section title that folds the section when clicked.
+private struct SectionHeader: View {
+    let title: String
+    @Binding var isExpanded: Bool
+
     var body: some View {
-        Text(text).font(.headline).accessibilityAddTraits(.isHeader)
+        Button { isExpanded.toggle() } label: {
+            HStack(spacing: 6) {
+                Text(title).font(.headline)
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2.bold()).foregroundStyle(.secondary).accessibilityHidden(true)
+                Spacer(minLength: 0)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help(isExpanded ? "Collapse" : "Expand")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+    }
+}
+
+/// Always visible, so nothing moves when a microphone or camera turns on.
+private struct InUseRow: View {
+    let microphone: [String]
+    let camera: [String]
+
+    var body: some View {
+        HStack {
+            item("Mic", symbol: "mic", users: microphone, tint: .orange)
+            item("Camera", symbol: "video", users: camera, tint: .green)
+        }
+        .font(.callout)
+    }
+
+    private func item(_ name: String, symbol: String, users: [String], tint: Color) -> some View {
+        let isOn = !users.isEmpty
+        let detail = isOn ? users.joined(separator: ", ") : "\(name) off"
+        return HStack(spacing: 6) {
+            Image(systemName: isOn ? symbol + ".fill" : symbol).frame(width: 20)
+                .foregroundStyle(isOn ? tint : .secondary)
+            Text(detail).lineLimit(1).foregroundStyle(isOn ? .primary : .secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(isOn ? "\(name) in use: \(detail)" : detail)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isOn ? "\(name) in use: \(detail)" : detail)
+    }
+}
+
+private struct BatterySection: View {
+    let accessories: [SystemModel.Accessory]
+    @AppStorage("expanded.batteries") private var isExpanded = true
+
+    var body: some View {
+        if !accessories.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: "Batteries", isExpanded: $isExpanded)
+                if isExpanded {
+                    ForEach(accessories) { accessory in
+                        HStack {
+                            Image(systemName: accessory.symbol).frame(width: 20)
+                            Text(accessory.name).lineLimit(1)
+                            Spacer()
+                            ForEach(accessory.batteries, id: \.part) { battery in
+                                let level = (Double(battery.percent) / 100).formatted(.percent)
+                                Text(battery.part.map { "\($0) \(level)" } ?? level)
+                                    .font(battery.part == nil ? .body : .caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(battery.percent <= 20 ? .red : .secondary)
+                                    .fixedSize()
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -39,7 +114,7 @@ private struct ModesSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                SectionTitle("Modes")
+                Text("Modes").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button {
                     isNaming.toggle()
@@ -185,11 +260,13 @@ private struct MediaButton: View {
 
 private struct OutputSection: View {
     let audio: AudioModel
+    @AppStorage("expanded.sound") private var isExpanded = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle("Sound")
-            ForEach(audio.outputs) { output in
+            SectionHeader(title: "Sound", isExpanded: $isExpanded)
+            // Collapsed, the output in use stays within reach.
+            ForEach(audio.outputs.filter { isExpanded || $0.id == audio.defaultOutput }) { output in
                 VStack(alignment: .leading, spacing: 4) {
                     let isSelected = output.id == audio.defaultOutput
                     Button { audio.select(output: output.id) } label: {
@@ -250,12 +327,13 @@ private struct PermissionPrompt: View {
 
 private struct AppsSection: View {
     let audio: AudioModel
+    @AppStorage("expanded.apps") private var isExpanded = true
 
     var body: some View {
         if audio.permission == .granted, !audio.apps.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                SectionTitle("Apps")
-                ForEach(audio.apps) { app in
+                SectionHeader(title: "Apps", isExpanded: $isExpanded)
+                ForEach(isExpanded ? audio.apps : []) { app in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Image(nsImage: app.app.icon ?? NSImage()).resizable().frame(width: 20, height: 20)
@@ -276,13 +354,13 @@ private struct AppsSection: View {
 
 private struct InputSection: View {
     let audio: AudioModel
+    @AppStorage("expanded.microphone") private var isExpanded = true
 
     var body: some View {
         if let input = audio.inputs.first(where: { $0.id == audio.defaultInput }) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    SectionTitle("Microphone")
-                    Spacer()
+                    SectionHeader(title: "Microphone", isExpanded: $isExpanded)
                     Picker("Microphone", selection: Binding(get: { input.id }, set: { audio.select(input: $0) })) {
                         ForEach(audio.inputs) { Text($0.name).tag($0.id) }
                     }
@@ -290,7 +368,9 @@ private struct InputSection: View {
                     .fixedSize()
                     .controlSize(.small)
                 }
-                if input.control == .hardware {
+                if !isExpanded {
+                    EmptyView()
+                } else if input.control == .hardware {
                     LevelRow(
                         label: "Microphone level", level: Double(input.volume),
                         symbol: input.muted ? "mic.slash.fill" : "mic.fill",
@@ -307,12 +387,13 @@ private struct InputSection: View {
 
 private struct DisplaySection: View {
     let displays: DisplayModel
+    @AppStorage("expanded.brightness") private var isExpanded = true
 
     var body: some View {
         if !displays.screens.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                SectionTitle("Brightness")
-                ForEach(displays.screens) { screen in
+                SectionHeader(title: "Brightness", isExpanded: $isExpanded)
+                ForEach(isExpanded ? displays.screens : []) { screen in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(screen.name)
                         LevelRow(
@@ -371,17 +452,6 @@ private struct SystemSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(model.system.accessories) { accessory in
-                HStack {
-                    Image(systemName: accessory.symbol).frame(width: 20)
-                    Text(accessory.name)
-                    Spacer()
-                    Text(Double(accessory.battery) / 100, format: .percent)
-                        .monospacedDigit()
-                        .foregroundStyle(accessory.battery <= 20 ? .red : .secondary)
-                }
-                .accessibilityElement(children: .combine)
-            }
             row("Keep awake", isOn: Binding(get: { model.system.isAwake }, set: model.system.setAwake))
             row("Volume keys control monitors", isOn: Binding(
                 get: { model.volumeKeys.isOn }, set: { model.volumeKeys.isOn = $0 }))

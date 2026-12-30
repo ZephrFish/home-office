@@ -17,6 +17,7 @@ struct AudioProcess {
     let app: AudioApp?
     /// Output devices it is playing on right now.
     let devices: Set<AudioObjectID>
+    let usesMicrophone: Bool
 }
 
 /// Reads which processes use audio and which apps they belong to.
@@ -34,13 +35,17 @@ final class AudioProcessReader {
             let isPlaying = HAL.value(id, HAL.address(kAudioProcessPropertyIsRunningOutput), as: UInt32.self) == 1
             let devices = isPlaying
                 ? HAL.objects(id, HAL.address(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput)) : []
-            return AudioProcess(id: id, app: app(id, isPlaying: isPlaying), devices: Set(devices))
+            let usesMicrophone = HAL.value(
+                id, HAL.address(kAudioProcessPropertyIsRunningInput), as: UInt32.self) == 1
+            return AudioProcess(
+                id: id, app: app(id, isActive: isPlaying || usesMicrophone), devices: Set(devices),
+                usesMicrophone: usesMicrophone)
         }
     }
 
-    private func app(_ id: AudioObjectID, isPlaying: Bool) -> AudioApp? {
-        // An app that has only just launched may not be known yet, so look again once it plays.
-        if let known = apps[id], known != nil || !isPlaying { return known }
+    private func app(_ id: AudioObjectID, isActive: Bool) -> AudioApp? {
+        // An app that has only just launched may not be known yet, so look again once it does something.
+        if let known = apps[id], known != nil || !isActive { return known }
         let app = HAL.value(id, HAL.address(kAudioProcessPropertyPID), as: pid_t.self).flatMap(Self.app)
         apps[id] = .some(app)
         return app

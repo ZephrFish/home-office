@@ -13,11 +13,19 @@ struct DeskMode: Codable, Identifiable, Equatable {
             volume = endpoint.volume
             muted = endpoint.muted
         }
+
+        init(_ app: AudioModel.AppVolume) {
+            uid = app.id
+            volume = app.volume
+            muted = app.muted
+        }
     }
 
     let name: String
     let output: Audio?
     let input: Audio?
+    /// Nil in modes saved before apps were included.
+    let apps: [Audio]?
     let brightness: [String: Double]
     let keepsAwake: Bool
 
@@ -31,6 +39,7 @@ final class AppModel {
     let system = SystemModel()
     let spotify = SpotifyModel()
     let plex = PlexModel()
+    let camera = CameraModel()
     let volumeKeys: VolumeKeys
     @ObservationIgnored var onPanelChange: (Bool) -> Void = { _ in }
 
@@ -49,6 +58,13 @@ final class AppModel {
     init() {
         audio = AudioModel()
         volumeKeys = VolumeKeys(audio: audio)
+        audio.onDevicesChange = { [system] in
+            Task {
+                // Headphones report their battery shortly after connecting.
+                try? await Task.sleep(for: .seconds(3))
+                await system.refreshAccessories()
+            }
+        }
     }
 
     /// Saves the current settings, replacing a mode of the same name.
@@ -57,6 +73,7 @@ final class AppModel {
             name: name,
             output: audio.outputs.first { $0.id == audio.defaultOutput }.map(DeskMode.Audio.init),
             input: audio.inputs.first { $0.id == audio.defaultInput }.map(DeskMode.Audio.init),
+            apps: audio.apps.map(DeskMode.Audio.init),
             brightness: Dictionary(uniqueKeysWithValues: displays.screens.map { ($0.id, $0.brightness) }),
             keepsAwake: system.isAwake)
         if let index = modes.firstIndex(where: { $0.name == name }) {
@@ -72,6 +89,7 @@ final class AppModel {
 
     /// Devices that aren't connected are skipped.
     func apply(_ mode: DeskMode) {
+        if let apps = mode.apps { audio.setApps(apps.map { ($0.uid, $0.volume, $0.muted) }) }
         if let saved = mode.output, let output = audio.outputs.first(where: { $0.uid == saved.uid }) {
             // Level first, so switching never plays at the old volume.
             audio.setOutputVolume(saved.volume, for: output.id)

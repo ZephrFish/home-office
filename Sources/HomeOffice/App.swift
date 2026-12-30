@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(screensChanged), name: NSWorkspace.didWakeNotification, object: nil)
         Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [model] _ in
-            MainActor.assumeIsolated { model.system.refreshAccessories() }
+            Task { await model.system.refreshAccessories() }
         }
     }
 

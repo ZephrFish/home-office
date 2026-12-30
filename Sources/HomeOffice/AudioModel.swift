@@ -36,11 +36,14 @@ final class AudioModel {
     private(set) var inputs: [Endpoint] = []
     /// Running apps that have played something or whose volume was changed.
     private(set) var apps: [AppVolume] = []
+    /// Names of what is listening to any microphone.
+    private(set) var microphoneUsers: [String] = []
     private(set) var defaultOutput: AudioObjectID?
     private(set) var defaultInput: AudioObjectID?
     private(set) var permission = CapturePermission.current
     private(set) var error: String?
 
+    @ObservationIgnored var onDevicesChange: () -> Void = {}
     @ObservationIgnored private let processReader = AudioProcessReader()
     @ObservationIgnored private var processes: [AudioProcess] = []
     @ObservationIgnored private var heardApps: Set<String> = []
@@ -53,10 +56,13 @@ final class AudioModel {
     @ObservationIgnored private var processListeners: [AudioObjectID: [HALListener]] = [:]
 
     init() {
-        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice,
-                         kAudioHardwarePropertyDefaultInputDevice] {
+        for selector in [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultInputDevice] {
             systemListeners.append(HALListener(HAL.system, HAL.address(selector)) { [weak self] in self?.refresh() })
         }
+        systemListeners.append(HALListener(HAL.system, HAL.address(kAudioHardwarePropertyDevices)) { [weak self] in
+            self?.refresh()
+            self?.onDevicesChange()
+        })
         systemListeners.append(HALListener(HAL.system, HAL.address(kAudioHardwarePropertyProcessObjectList)) {
             [weak self] in self?.watchProcesses()
         })
@@ -113,6 +119,18 @@ final class AudioModel {
         apps[index].muted = muted
         UserDefaults.standard.set(muted, forKey: "app.muted." + id)
         syncEngines()
+    }
+
+    /// Also takes effect for apps that aren't running, once they are.
+    func setApps(_ levels: [(id: String, volume: Float, muted: Bool)]) {
+        for level in levels {
+            UserDefaults.standard.set(level.volume, forKey: "app.volume." + level.id)
+            UserDefaults.standard.set(level.muted, forKey: "app.muted." + level.id)
+            guard let index = apps.firstIndex(where: { $0.id == level.id }) else { continue }
+            apps[index].volume = level.volume
+            apps[index].muted = level.muted
+        }
+        processesChanged()
     }
 
     /// The output in use, if macOS itself can't change its volume but this app can.
@@ -206,6 +224,10 @@ final class AudioModel {
                 if scope == kAudioObjectPropertyScopeOutput {
                     let rate = HAL.address(kAudioDevicePropertyNominalSampleRate)
                     deviceListeners.append(HALListener(endpoint.id, rate) { [weak self] in self?.rebuildEngines() })
+                }
+                if scope == kAudioObjectPropertyScopeInput {
+                    let isRunning = HAL.address(kAudioDevicePropertyDeviceIsRunningSomewhere)
+                    deviceListeners.append(HALListener(endpoint.id, isRunning) { [weak self] in self?.processesChanged() })
                 }
                 if endpoint.control == .software { continue }
                 var addresses = Self.volumeElements(endpoint.id, scope).map {
@@ -313,6 +335,9 @@ final class AudioModel {
         .filter { $0.isAdjusted || heardApps.contains($0.id) }
         .sorted { $0.app.name.localizedStandardCompare($1.app.name) == .orderedAscending }
         if listed.map(\.id) != apps.map(\.id) { apps = listed }
+
+        let users = Set(processes.filter(\.usesMicrophone).map { $0.app?.name ?? "macOS" }).sorted()
+        if users != microphoneUsers { microphoneUsers = users }
     }
 
     private func processesChanged() {
@@ -329,6 +354,7 @@ final class AudioModel {
                 // IsRunningOutput can be read but never notifies.
                 HAL.address(kAudioProcessPropertyIsRunning),
                 HAL.address(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput),
+                HAL.address(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeInput),
             ].map { HALListener(process, $0) { [weak self] in self?.processesChanged() } }
         }
     }

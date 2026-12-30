@@ -17,7 +17,9 @@ open "build/Home Office.app"
 
 The widget sits on your desktop. The slider icon in the menu bar opens the same controls.
 
+- **Sections:** click a title to collapse or expand it.
 - **Modes:** press **+** to save the current settings, then click a mode to bring them back. Right-click to update or delete.
+- **Mic and camera:** shows which app is using a microphone and which camera is on.
 - **Spotify and Plex:** play, pause and skip. Each shows while its app is open.
 - **Sound:** pick an output and set its volume. Monitors need the audio permission; nothing is recorded.
 - **Apps:** set the volume of each app that plays sound, or mute it.
