@@ -7,8 +7,9 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 swift build -c release
 app="build/Home Office.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
+cp AppIcon.icns "$app/Contents/Resources/"
 cp "$(swift build -c release --show-bin-path)/HomeOffice" "$app/Contents/MacOS/"
 # Without the certificate from setup-signing.sh, macOS asks for the app's permissions again after every change.
 identity="Home Office Local Signing"
