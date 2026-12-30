@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Observation
 
 @MainActor @Observable
@@ -11,6 +12,8 @@ final class AppModel {
     let meetingReminder: MeetingReminder
     let breakReminder: BreakReminder
     let health: HealthModel
+    let backup: BackupModel
+    let focus = FocusTimer()
     let evening: EveningDimming
     let shortcuts: ShortcutsModel
     let spotify = SpotifyModel()
@@ -21,7 +24,9 @@ final class AppModel {
     let appearance = AppearanceModel()
     let layout = WidgetLayout()
     let mediaKeys: MediaKeys
-    let muteShortcut: MuteShortcut
+    let muteShortcut: GlobalShortcut
+    let widgetShortcut: GlobalShortcut
+    let windowShortcuts: GlobalShortcut
     @ObservationIgnored var onPanelChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onShowSettings: () -> Void = {}
 
@@ -30,6 +35,11 @@ final class AppModel {
             UserDefaults.standard.set(showsPanel, forKey: "showsPanel")
             onPanelChange(showsPanel)
         }
+    }
+
+    /// The Screens button covers them in black instead of turning them off.
+    var blacksOutScreens = UserDefaults.standard.bool(forKey: "blacksOutScreens") {
+        didSet { UserDefaults.standard.set(blacksOutScreens, forKey: "blacksOutScreens") }
     }
 
     private(set) var modes = UserDefaults.standard.data(forKey: "modes")
@@ -48,6 +58,7 @@ final class AppModel {
 
     @ObservationIgnored private let hud = HUD()
     @ObservationIgnored private let hotKeys = HotKeys()
+    @ObservationIgnored private let blackout = Blackout()
     /// What to run once the current mode ends.
     @ObservationIgnored private var ending: (mode: String, shortcut: String)?
     @ObservationIgnored private var isTurningScreensOff = false
@@ -62,11 +73,20 @@ final class AppModel {
         meetingReminder = MeetingReminder(notifier: notifier)
         breakReminder = BreakReminder(notifier: notifier)
         health = HealthModel(notifier: notifier)
+        backup = BackupModel(notifier: notifier)
         evening = EveningDimming(displays: displays)
         shortcuts = ShortcutsModel(hud: hud)
         mediaKeys = MediaKeys(audio: audio, displays: displays, hud: hud)
-        muteShortcut = MuteShortcut(audio: audio, hud: hud, hotKeys: hotKeys)
+        muteShortcut = GlobalShortcut(setting: "muteShortcut", keyCodes: [kVK_ANSI_M], hotKeys: hotKeys)
+        widgetShortcut = GlobalShortcut(setting: "widgetShortcut", keyCodes: [kVK_ANSI_W], hotKeys: hotKeys)
+        windowShortcuts = GlobalShortcut(
+            setting: "windowShortcuts", keyCodes: [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow],
+            hotKeys: hotKeys)
+        muteShortcut.onPress = { [weak self] _ in self?.toggleMute() }
+        windowShortcuts.onPress = { [weak self] in self?.moveWindow($0) }
         calendar.onRefresh = { [meetingReminder] in meetingReminder.check($0, at: $1) }
+        focus.onEvent = { [weak self] in self?.focusChanged($0) }
+        audio.onMicrophoneKept = { [hud] in hud.show("mic.fill", .message("Kept \($0)")) }
         audio.onDevicesChange = { [weak self] in
             Task {
                 // Headphones report their battery shortly after connecting.
@@ -79,9 +99,12 @@ final class AppModel {
     func start() {
         mediaKeys.start()
         muteShortcut.update()
+        widgetShortcut.update()
+        windowShortcuts.update()
         updateKeys()
         Task {
             await notifier.start()
+            await backup.refresh()
             await displays.rescan()
             evening.update()
         }
@@ -90,6 +113,7 @@ final class AppModel {
                 await self?.notifier.refresh()
                 await self?.refreshBatteries()
                 await self?.health.checkDisk()
+                await self?.backup.refresh()
             }
         }
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
@@ -99,7 +123,8 @@ final class AppModel {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.checkTriggers()
-                self.breakReminder.check(isInCall: self.audio.isInCall)
+                // The focus timer has breaks of its own.
+                self.breakReminder.check(isInCall: self.audio.isInCall || self.focus.session != nil)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -221,6 +246,7 @@ final class AppModel {
     }
 
     func turnScreensOff() async {
+        if blacksOutScreens { return blackout.show() }
         guard !isTurningScreensOff else { return }
         isTurningScreensOff = true
         defer { isTurningScreensOff = false }
@@ -245,7 +271,81 @@ final class AppModel {
         }
     }
 
+    private func toggleMute() {
+        let mute = !audio.isMicrophoneMuted
+        audio.setMicrophonesMuted(mute)
+        Task {
+            // Report what the devices say afterwards, not what was asked for.
+            try? await Task.sleep(for: .milliseconds(150))
+            let live = audio.liveMicrophones()
+            if !mute {
+                hud.show("mic.fill", .message("Microphone on"))
+            } else if live.isEmpty {
+                hud.show("mic.slash.fill", .message("Microphone muted"))
+            } else {
+                hud.show("exclamationmark.triangle.fill", .message("Still on: \(live.joined(separator: ", "))"))
+            }
+        }
+    }
+
+    private func moveWindow(_ keyCode: Int) {
+        guard AXIsProcessTrusted() else {
+            hud.show("exclamationmark.triangle.fill", .message("Needs Accessibility permission"))
+            return mediaKeys.requestPermission()
+        }
+        let move: WindowMove = switch keyCode {
+        case kVK_LeftArrow: .left
+        case kVK_RightArrow: .right
+        case kVK_UpArrow: .fill
+        default: .nextDisplay
+        }
+        let displays = WindowLayout.displays()
+        Task {
+            // Other apps can take their time to answer, but this app's own windows need the main thread.
+            let problem = NSApp.isActive
+                ? WindowLayout.moveFocused(move, on: displays)
+                : await Task.detached { WindowLayout.moveFocused(move, on: displays) }.value
+            if let problem { hud.show("macwindow", .message(problem)) }
+        }
+    }
+
+    private func focusChanged(_ event: FocusTimer.Event) {
+        switch event {
+        case .began:
+            if let name = focus.mode { begin(name, .focus) }
+        case .ended:
+            end(.focus)
+        case .restBegan(let minutes):
+            announce("Time for a break", "Take \(minutes) minutes away from the screen.")
+        case .restEnded:
+            announce("The break is over", "Ready for the next round?")
+        }
+    }
+
+    private func announce(_ title: String, _ message: String) {
+        Task {
+            if await notifier.send(id: "focus", title: title, message: message) { return }
+            NSSound(named: "Glass")?.play()
+            hud.show("timer", .message(title), for: 5)
+        }
+    }
+
     // MARK: Applying
+
+    /// Switches to a mode until the matching `end`.
+    private func begin(_ name: String, _ cause: ModeTriggers.Cause) {
+        guard let mode = modes.first(where: { $0.name == name }) else { return }
+        automatic[cause] = (currentSettings(name: name), mode)
+        apply(mode)
+        hud.show("bolt.fill", .message("Switched to \(name)"))
+    }
+
+    private func end(_ cause: ModeTriggers.Cause) {
+        guard let (before, applied) = automatic.removeValue(forKey: cause) else { return }
+        if ending?.mode == applied.name { runEndShortcut() }
+        applySettings(before.undoing(applied, current: currentSettings(name: before.name)))
+        hud.show("bolt.slash.fill", .message("\(applied.name) ended"))
+    }
 
     /// Devices that aren't connected are skipped.
     private func applySettings(_ mode: DeskMode) {
@@ -276,19 +376,13 @@ final class AppModel {
         for event in triggers.update(conditions, modes: modes) {
             switch event {
             case .begin(let name, let cause):
-                guard let mode = modes.first(where: { $0.name == name }) else { continue }
-                automatic[cause] = (currentSettings(name: name), mode)
-                apply(mode)
-                hud.show("bolt.fill", .message("Switched to \(name)"))
+                begin(name, cause)
             case .once(let name):
                 guard let mode = modes.first(where: { $0.name == name }) else { continue }
                 apply(mode)
                 hud.show("clock.fill", .message("Switched to \(name)"))
             case .end(let cause):
-                guard let (before, applied) = automatic.removeValue(forKey: cause) else { continue }
-                if ending?.mode == applied.name { runEndShortcut() }
-                applySettings(before.undoing(applied, current: currentSettings(name: before.name)))
-                hud.show("bolt.slash.fill", .message("\(applied.name) ended"))
+                end(cause)
             }
         }
     }

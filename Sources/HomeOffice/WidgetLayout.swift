@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum WidgetSection: String, CaseIterable, Identifiable {
-    case status, vpn, meeting, media, sound, apps, microphone, brightness, batteries, health, switches, desk
+    case status, vpn, meeting, focus, media, shortcuts, sound, apps, microphone, brightness, batteries, health, switches, desk
 
     var id: Self { self }
 
@@ -11,7 +11,9 @@ enum WidgetSection: String, CaseIterable, Identifiable {
         case .status: "Mic and camera"
         case .vpn: "VPN"
         case .meeting: "Next meeting"
+        case .focus: "Focus timer"
         case .media: "Spotify and Plex"
+        case .shortcuts: "Shortcut buttons"
         case .sound: "Sound"
         case .apps: "Apps"
         case .microphone: "Microphone"

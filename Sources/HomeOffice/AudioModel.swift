@@ -54,7 +54,16 @@ final class AudioModel {
         "com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac", "org.mozilla.firefox",
     ]
 
+    /// The microphone to return to when a device that connects takes over.
+    var keptMicrophone = UserDefaults.standard.string(forKey: "keptMicrophone") {
+        didSet { UserDefaults.standard.set(keptMicrophone, forKey: "keptMicrophone") }
+    }
+
     @ObservationIgnored var onDevicesChange: () -> Void = {}
+    /// Called with the name of the microphone.
+    @ObservationIgnored var onMicrophoneKept: (String) -> Void = { _ in }
+    @ObservationIgnored private var knownInputs: Set<String>?
+    @ObservationIgnored private var keepUntil = Date.distantPast
     @ObservationIgnored private let processReader = AudioProcessReader()
     @ObservationIgnored private var processes: [AudioProcess] = []
     @ObservationIgnored private var heardApps: Set<String> = []
@@ -91,6 +100,8 @@ final class AudioModel {
     }
 
     func select(input id: AudioObjectID) {
+        // Choosing one on purpose wins over the kept one.
+        keepUntil = .distantPast
         HAL.set(HAL.system, HAL.address(kAudioHardwarePropertyDefaultInputDevice), id)
     }
 
@@ -191,8 +202,25 @@ final class AudioModel {
         let devices = HAL.objects(HAL.system, HAL.address(kAudioHardwarePropertyDevices))
         outputs = devices.compactMap { endpoint($0, kAudioObjectPropertyScopeOutput, isDefault: $0 == defaultOutput) }
         inputs = devices.compactMap { endpoint($0, kAudioObjectPropertyScopeInput, isDefault: $0 == defaultInput) }
+        keepMicrophone(devices)
         watchDevices()
         syncEngines()
+    }
+
+    /// macOS switches to headphones when they connect, within a few seconds. Later changes are someone's choice.
+    private func keepMicrophone(_ devices: [AudioObjectID]) {
+        let connected = Set(devices.compactMap { id -> String? in
+            guard !HAL.objects(id, HAL.address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)).isEmpty,
+                  let uid = HAL.string(id, kAudioDevicePropertyDeviceUID),
+                  !uid.hasPrefix(GainEngine.aggregatePrefix) else { return nil }
+            return uid
+        })
+        if let knownInputs, !connected.isSubset(of: knownInputs) { keepUntil = Date().addingTimeInterval(10) }
+        knownInputs = connected
+        guard Date() < keepUntil, let kept = inputs.first(where: { $0.uid == keptMicrophone }),
+              kept.id != defaultInput else { return }
+        HAL.set(HAL.system, HAL.address(kAudioHardwarePropertyDefaultInputDevice), kept.id)
+        onMicrophoneKept(kept.name)
     }
 
     private func endpoint(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope, isDefault: Bool) -> Endpoint? {

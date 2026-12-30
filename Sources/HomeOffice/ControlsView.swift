@@ -20,24 +20,84 @@ struct ControlsView: View {
         case .status: InUseRow(microphone: model.audio.microphoneUsers, camera: model.camera.active)
         case .vpn: VPNRow(vpn: model.vpn)
         case .meeting: MeetingSection(calendar: model.calendar)
+        case .focus: FocusSection(focus: model.focus)
         case .media:
             if model.spotify.isRunning { SpotifySection(spotify: model.spotify) }
             if model.plex.isRunning { PlexSection(plex: model.plex) }
+        case .shortcuts:
+            if !model.shortcuts.buttons.isEmpty { ShortcutSection(shortcuts: model.shortcuts) }
         case .sound: OutputSection(audio: model.audio)
         case .apps: AppsSection(audio: model.audio)
         case .microphone: InputSection(audio: model.audio)
         case .brightness: DisplaySection(displays: model.displays)
         case .batteries:
             BatterySection(accessories: model.system.accessories, alerts: model.batteryAlerts, notifier: model.notifier)
-        case .health: HealthSection(health: model.health)
+        case .health: HealthSection(health: model.health, backup: model.backup)
         case .switches: SystemSection(model: model)
         case .desk: DeskSection(model: model)
         }
     }
 }
 
+private struct FocusSection: View {
+    let focus: FocusTimer
+
+    var body: some View {
+        HStack {
+            Image(systemName: "timer").frame(width: 20)
+            if let session = focus.session {
+                Text(session.phase == .work ? "Focus" : "Break")
+                Text(timerInterval: session.start...session.end, countsDown: true)
+                    .monospacedDigit().foregroundStyle(.secondary)
+                Spacer()
+                Button("Stop") { focus.stop() }.controlSize(.small)
+            } else {
+                Text("Focus")
+                Spacer()
+                ForEach([25, 50], id: \.self) { minutes in
+                    Button("\(minutes) min") { focus.start(minutes: minutes) }
+                        .controlSize(.small)
+                        .help("Work for \(minutes) minutes, then take \(FocusTimer.rest(after: minutes)) off")
+                }
+            }
+        }
+    }
+}
+
+private struct ShortcutSection: View {
+    let shortcuts: ShortcutsModel
+
+    var body: some View {
+        TwoColumns(items: shortcuts.buttons, id: \.self) { name in
+            Button { shortcuts.run(name) } label: { Text(name).lineLimit(1).frame(maxWidth: .infinity) }
+                .help("Run the shortcut \(name)")
+        }
+    }
+}
+
+/// Not a lazy grid: those sometimes leave out their items in the desktop panel.
+private struct TwoColumns<Item, ID: Hashable, Cell: View>: View {
+    let items: [Item]
+    let id: KeyPath<Item, ID>
+    @ViewBuilder let cell: (Item) -> Cell
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(Array(stride(from: 0, to: items.count, by: 2)), id: \.self) { index in
+                HStack(spacing: 8) {
+                    ForEach(items[index..<min(index + 2, items.count)], id: id) { item in
+                        cell(item).frame(maxWidth: .infinity)
+                    }
+                    if index + 1 == items.count { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
+                }
+            }
+        }
+    }
+}
+
 private struct HealthSection: View {
     let health: HealthModel
+    let backup: BackupModel
     @AppStorage("expanded.health") private var isExpanded = true
 
     var body: some View {
@@ -51,7 +111,7 @@ private struct HealthSection: View {
                             isHigh: (health.rates?.processor ?? 0) > 0.9)
                         item(
                             "Memory", symbol: "memorychip", "Memory \(percent(health.memory))",
-                            isHigh: (health.memory ?? 0) > 0.9)
+                            isHigh: health.isMemoryShort)
                     }
                     GridRow {
                         item(
@@ -71,6 +131,11 @@ private struct HealthSection: View {
                         try? await Task.sleep(for: .seconds(3))
                     }
                 }
+                if let busiest = health.busiest {
+                    Label(busiest, systemImage: "gauge.with.dots.needle.67percent")
+                        .font(.callout).foregroundStyle(.orange).lineLimit(1)
+                }
+                if backup.isOn { BackupRows(backup: backup) }
             }
         }
     }
@@ -97,13 +162,46 @@ private struct HealthSection: View {
     }
 }
 
+private struct BackupRows: View {
+    let backup: BackupModel
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if backup.needsPermission {
+            HStack {
+                Text("Backup status needs Full Disk Access.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Settings…") { openURL(BackupModel.permissionSettings) }.controlSize(.small)
+            }
+        } else if backup.disks.isEmpty {
+            Text("Time Machine has no backup disk.").font(.caption).foregroundStyle(.secondary)
+        }
+        ForEach(backup.disks) { disk in
+            let isOverdue = disk.isOverdue(at: Date(), days: backup.days)
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath").frame(width: 20).foregroundStyle(.secondary)
+                Text(disk.name).lineLimit(1)
+                Spacer()
+                Text(disk.last?.formatted(.relative(presentation: .named)) ?? "Never")
+                    .foregroundStyle(isOverdue ? .red : .secondary).fixedSize()
+            }
+            .font(.callout)
+            .help(disk.last.map { "Last backup: \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "No backup yet")
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
 private struct DeskSection: View {
     let model: AppModel
 
     var body: some View {
         HStack(spacing: 8) {
             button("Lock", symbol: "lock.fill", help: "Lock the Mac") { model.lock() }
-            button("Screens", symbol: "display", help: "Turn the screens off") { Task { await model.turnScreensOff() } }
+            button(
+                "Screens", symbol: "display",
+                help: model.blacksOutScreens ? "Cover the screens in black" : "Turn the screens off"
+            ) { Task { await model.turnScreensOff() } }
             button("Eject", symbol: "eject.fill", help: "Eject all drives that aren’t in use") {
                 Task { await model.ejectDrives() }
             }
@@ -387,23 +485,21 @@ private struct ModesSection: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))], spacing: 8) {
-                    ForEach(model.modes) { mode in
-                        Button { model.apply(mode) } label: {
-                            HStack(spacing: 4) {
-                                if mode.triggers != nil {
-                                    Image(systemName: "bolt.fill").font(.caption2).accessibilityLabel("Automatic")
-                                }
-                                Text(mode.name).lineLimit(1)
+                TwoColumns(items: model.modes, id: \.id) { mode in
+                    Button { model.apply(mode) } label: {
+                        HStack(spacing: 4) {
+                            if mode.triggers != nil {
+                                Image(systemName: "bolt.fill").font(.caption2).accessibilityLabel("Automatic")
                             }
-                            .frame(maxWidth: .infinity)
+                            Text(mode.name).lineLimit(1)
                         }
-                        .help(mode.name)
-                        .contextMenu {
-                            Button("Automation and Windows…") { editing = mode.name }
-                            Button("Update to Current Settings") { model.saveMode(named: mode.name) }
-                            Button("Delete", role: .destructive) { model.delete(mode) }
-                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .help(mode.name)
+                    .contextMenu {
+                        Button("Automation and Windows…") { editing = mode.name }
+                        Button("Update to Current Settings") { model.saveMode(named: mode.name) }
+                        Button("Delete", role: .destructive) { model.delete(mode) }
                     }
                 }
                 if let mode = model.modes.first(where: { $0.name == editing }) {

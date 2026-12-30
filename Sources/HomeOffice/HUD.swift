@@ -43,7 +43,7 @@ final class HUD {
         return panel
     }()
 
-    func show(_ symbol: String, _ detail: Detail, on screen: NSScreen? = nil) {
+    func show(_ symbol: String, _ detail: Detail, on screen: NSScreen? = nil, for seconds: Double = 1.2) {
         host.rootView = Content(symbol: symbol, detail: detail)
         if let area = (screen ?? NSScreen.main)?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: area.midX - panel.frame.width / 2, y: area.maxY - panel.frame.height - 16))
@@ -52,6 +52,6 @@ final class HUD {
         hide?.cancel()
         let hide = DispatchWorkItem { [panel] in panel.orderOut(nil) }
         self.hide = hide
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: hide)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: hide)
     }
 }

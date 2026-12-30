@@ -1,5 +1,4 @@
-import Darwin
-import Foundation
+import AppKit
 import Observation
 
 /// Processor, memory, disk and network readings, and an alert when the disk is nearly full.
@@ -22,11 +21,30 @@ final class HealthModel {
         let sent: Double
     }
 
+    struct Load: Equatable {
+        let name: String
+        /// Percent of one core.
+        let processor: Double
+        /// Bytes.
+        let memory: Double
+    }
+
     private(set) var rates: Rates?
     /// 0...1
     private(set) var memory: Double?
+    /// macOS says memory is running out. A high share alone is normal.
+    private(set) var isMemoryShort = false
+    /// The app to blame, with what it uses, while the Mac is busy.
+    private(set) var busiest: String?
     /// Bytes, counting space macOS frees up when needed, as Finder does.
     private(set) var freeDisk: Int64?
+
+    var showsBusiest = UserDefaults.standard.object(forKey: "showsBusiest") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showsBusiest, forKey: "showsBusiest")
+            busiest = nil
+        }
+    }
 
     var alertsOnLowDisk = UserDefaults.standard.bool(forKey: "diskAlert") {
         didSet { UserDefaults.standard.set(alertsOnLowDisk, forKey: "diskAlert") }
@@ -40,6 +58,7 @@ final class HealthModel {
     @ObservationIgnored private let notifier: Notifier
     @ObservationIgnored private var last: Counters?
     @ObservationIgnored private var diskDate = Date.distantPast
+    @ObservationIgnored private var busiestDate = Date.distantPast
 
     init(notifier: Notifier) {
         self.notifier = notifier
@@ -53,7 +72,47 @@ final class HealthModel {
         if let last { rates = Self.rates(from: last, to: counters) }
         last = counters
         memory = Self.usedMemory()
+        isMemoryShort = Self.isMemoryShort()
         if now.timeIntervalSince(diskDate) > 60 { await readDisk() }
+        await findBusiest(at: now)
+    }
+
+    private func findBusiest(at now: Date) async {
+        let isBusy = (rates?.processor ?? 0) > 0.7
+        guard showsBusiest, isBusy || isMemoryShort else {
+            busiest = nil
+            return
+        }
+        guard now.timeIntervalSince(busiestDate) > 10 else { return }
+        busiestDate = now
+        let list = String(decoding: await Command.output("/bin/ps", "-Aceo", "pid=,pcpu=,rss=,comm="), as: UTF8.self)
+        let loads = Self.loads(in: list, owner: responsiblePID) { NSRunningApplication(processIdentifier: $0)?.localizedName }
+        if isMemoryShort, let load = loads.max(by: { $0.memory < $1.memory }) {
+            busiest = "\(load.name) uses \(Int64(load.memory).formatted(.byteCount(style: .memory)))"
+        } else if let load = loads.max(by: { $0.processor < $1.processor }) {
+            let share = load.processor / 100 / Double(ProcessInfo.processInfo.activeProcessorCount)
+            busiest = "\(load.name) uses \(share.formatted(.percent.precision(.fractionLength(0)))) of the CPU"
+        }
+    }
+
+    /// Adds up processes by the app they belong to: browsers alone run dozens.
+    nonisolated static func loads(
+        in list: String, owner: (pid_t) -> pid_t, appName: (pid_t) -> String?
+    ) -> [Load] {
+        var totals: [pid_t: (processor: Double, memory: Double)] = [:]
+        var names: [pid_t: String] = [:]
+        for line in list.split(separator: "\n") {
+            let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+            guard fields.count == 4, let pid = pid_t(fields[0]), let processor = Double(fields[1]),
+                  let kilobytes = Double(fields[2]) else { continue }
+            names[pid] = fields[3].trimmingCharacters(in: .whitespaces)
+            let owner = owner(pid)
+            let total = totals[owner > 0 ? owner : pid] ?? (0, 0)
+            totals[owner > 0 ? owner : pid] = (total.processor + processor, total.memory + kilobytes * 1024)
+        }
+        return totals.map { pid, total in
+            Load(name: appName(pid) ?? names[pid] ?? "Another app", processor: total.processor, memory: total.memory)
+        }
     }
 
     func checkDisk() async {
@@ -140,6 +199,13 @@ final class HealthModel {
         let pages = Int(statistics.internal_page_count) - Int(statistics.purgeable_count)
             + Int(statistics.wire_count) + Int(statistics.compressor_page_count)
         return Double(pages) * Double(getpagesize()) / Double(ProcessInfo.processInfo.physicalMemory)
+    }
+
+    private static func isMemoryShort() -> Bool {
+        var level: Int32 = 1
+        var size = MemoryLayout<Int32>.size
+        // 1 is normal, 2 a warning, 4 critical.
+        return sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 && level > 1
     }
 
     /// Each call to `mach_host_self` adds a reference, so it's made once.

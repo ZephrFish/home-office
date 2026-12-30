@@ -6,7 +6,7 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             Tab("General", systemImage: "gearshape") { GeneralSettings(model: model) }
-            Tab("Widget", systemImage: "rectangle.stack") { WidgetSettings(layout: model.layout) }
+            Tab("Widget", systemImage: "rectangle.stack") { WidgetSettings(model: model) }
             Tab("Modes", systemImage: "bolt") { ModeSettings(model: model) }
             Tab("Alerts", systemImage: "bell") { AlertSettings(model: model) }
             Tab("Evening", systemImage: "moon") { EveningSettings(evening: model.evening) }
@@ -37,17 +37,51 @@ private struct GeneralSettings: View {
                         Button("Allow…") { model.mediaKeys.requestPermission() }
                     }
                 }
-                Toggle(isOn: Bindable(model.muteShortcut).isOn) {
-                    Text("Mute microphone with \(MuteShortcut.keys)")
-                    if model.muteShortcut.isTaken { Text("Another app already uses these keys.") }
+                shortcut(model.muteShortcut, "M", "Mute the microphone")
+                shortcut(model.widgetShortcut, "W", "Show the widget over your windows", "Click elsewhere or press Escape to close it.")
+                shortcut(
+                    model.windowShortcuts, "← → ↑ ↓", "Arrange windows",
+                    "Left and right: half, then a third, then two thirds. Up: fill the screen. Down: next screen.")
+            }
+            Section("Microphone") {
+                Picker(selection: Bindable(model.audio).keptMicrophone) {
+                    Text("Off").tag(String?.none)
+                    ForEach(microphones, id: \.uid) { Text($0.name).tag(String?.some($0.uid)) }
+                } label: {
+                    Text("Keep this microphone")
+                    Text("When headphones connect, they play the sound but don’t become the microphone.")
                 }
             }
+            Section("Screens button") {
+                Picker(selection: Bindable(model).blacksOutScreens) {
+                    Text("Turn the screens off").tag(false)
+                    Text("Cover them in black").tag(true)
+                } label: {
+                    Text("When pressed")
+                    if model.blacksOutScreens { Text("Doesn’t lock the Mac: anyone can return with a key press.") }
+                }
+            }
+        }
+    }
+
+    /// Connected ones, and the one already chosen.
+    private var microphones: [(uid: String, name: String)] {
+        let connected = model.audio.inputs.map { (uid: $0.uid, name: $0.name) }
+        guard let kept = model.audio.keptMicrophone, !connected.contains(where: { $0.uid == kept }) else { return connected }
+        return connected + [(uid: kept, name: "Not connected")]
+    }
+
+    private func shortcut(_ shortcut: GlobalShortcut, _ keys: String, _ title: String, _ detail: String? = nil) -> some View {
+        Toggle(isOn: Bindable(shortcut).isOn) {
+            Text("\(title) with \(HotKeys.modifiers)\(keys)")
+            if shortcut.isTaken { Text("Another app already uses these keys.") } else if let detail { Text(detail) }
         }
     }
 }
 
 private struct WidgetSettings: View {
-    let layout: WidgetLayout
+    let model: AppModel
+    private var layout: WidgetLayout { model.layout }
 
     var body: some View {
         Form {
@@ -63,7 +97,24 @@ private struct WidgetSettings: View {
                     }
                 }
             }
+            Section("Mac health") {
+                Toggle(isOn: Bindable(model.health).showsBusiest) {
+                    Text("Show the busiest app")
+                    Text("Only while the processor or memory is under pressure.")
+                }
+            }
+            Section("Shortcut buttons") {
+                ForEach(model.shortcuts.names, id: \.self) { name in
+                    Toggle(name, isOn: Binding(
+                        get: { model.shortcuts.buttons.contains(name) }, set: { model.shortcuts.setButton($0, name) }))
+                        .toggleStyle(.checkbox)
+                }
+                if model.shortcuts.names.isEmpty {
+                    Text("Create shortcuts in the Shortcuts app first.").foregroundStyle(.secondary)
+                }
+            }
         }
+        .task { await model.shortcuts.refresh() }
     }
 
     private func move(_ section: WidgetSection, by offset: Int, _ symbol: String, _ label: String) -> some View {
@@ -98,6 +149,14 @@ private struct ModeSettings: View {
                     }
                     shortcut("When it starts, run", binding(mode, \.startShortcut))
                     shortcut("When it ends, run", binding(mode, \.endShortcut))
+                }
+            }
+            if !model.modes.isEmpty {
+                Section("Focus timer") {
+                    Picker("While focusing, switch to", selection: Bindable(model.focus).mode) {
+                        Text("Nothing").tag(String?.none)
+                        ForEach(model.modes) { Text($0.name).tag(String?.some($0.name)) }
+                    }
                 }
             }
             Section {
@@ -172,6 +231,24 @@ private struct AlertSettings: View {
                 if model.health.alertsOnLowDisk {
                     Picker("When less than this is free", selection: Bindable(model.health).diskLimit) {
                         ForEach([10, 20, 50, 100], id: \.self) { Text("\($0) GB").tag($0) }
+                    }
+                }
+            }
+            Section {
+                alert(
+                    "Backup status and alert", "Shows each Time Machine disk under Mac health.",
+                    Bindable(model.backup).isOn)
+                if model.backup.isOn {
+                    Picker("Overdue after", selection: Bindable(model.backup).days) {
+                        ForEach([2, 7, 14, 30], id: \.self) { Text("\($0) days").tag($0) }
+                    }
+                    if model.backup.needsPermission {
+                        LabeledContent {
+                            Button("Settings…") { openURL(BackupModel.permissionSettings) }
+                        } label: {
+                            Text("Needs Full Disk Access")
+                            Text("A broad permission: it lets Home Office read all your files. It reads only Time Machine’s settings.")
+                        }
                     }
                 }
             }

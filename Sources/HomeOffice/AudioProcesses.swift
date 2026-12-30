@@ -2,7 +2,7 @@ import AppKit
 import CoreAudio
 
 @_silgen_name("responsibility_get_pid_responsible_for_pid")
-private func responsiblePID(_ pid: pid_t) -> pid_t
+func responsiblePID(_ pid: pid_t) -> pid_t
 
 struct AudioApp: Identifiable {
     /// Bundle identifier.

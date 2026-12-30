@@ -8,6 +8,16 @@ final class ShortcutsModel {
 
     private(set) var names: [String] = []
 
+    /// Shown as buttons in the widget, in this order.
+    private(set) var buttons = UserDefaults.standard.stringArray(forKey: "shortcutButtons") ?? [] {
+        didSet { UserDefaults.standard.set(buttons, forKey: "shortcutButtons") }
+    }
+
+    func setButton(_ isShown: Bool, _ name: String) {
+        buttons.removeAll { $0 == name }
+        if isShown { buttons.append(name) }
+    }
+
     @ObservationIgnored private let hud: HUD
     @ObservationIgnored private var running: Task<Void, Never>?
 

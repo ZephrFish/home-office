@@ -12,6 +12,8 @@ struct ModeTriggers {
     enum Cause: Hashable {
         case call
         case device(String)
+        /// The focus timer, which reports for itself.
+        case focus
     }
 
     enum Event: Equatable {

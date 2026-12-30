@@ -27,11 +27,20 @@ struct WindowSlot: Codable, Equatable {
     }
 }
 
+enum WindowMove {
+    /// Half the screen; pressed again a third, then two thirds.
+    case left, right
+    case fill
+    case nextDisplay
+}
+
 /// Reads and arranges the windows of other apps. Needs the Accessibility permission.
 enum WindowLayout {
     struct Display: Sendable {
         let id: String
-        /// Without menu bar and Dock, with the origin at the top left of the main display.
+        /// Both have their origin at the top left of the main display.
+        let bounds: CGRect
+        /// Without menu bar and Dock.
         let area: CGRect
     }
 
@@ -39,11 +48,13 @@ enum WindowLayout {
     static func displays() -> [Display] {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         return NSScreen.screens.compactMap { screen in
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+            guard let number = screen.displayID,
                   let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue(),
                   let id = CFUUIDCreateString(nil, uuid) as String? else { return nil }
             let area = screen.visibleFrame
-            return Display(id: id, area: CGRect(x: area.minX, y: top - area.maxY, width: area.width, height: area.height))
+            return Display(
+                id: id, bounds: CGDisplayBounds(number),
+                area: CGRect(x: area.minX, y: top - area.maxY, width: area.width, height: area.height))
         }
     }
 
@@ -107,6 +118,72 @@ enum WindowLayout {
             pairs.removeAll { $0.window == best.window || $0.frame == best.frame }
         }
         return result
+    }
+
+    /// Moves the window in use. Returns why that isn't possible.
+    static func moveFocused(_ move: WindowMove, on displays: [Display]) -> String? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return "No window to move" }
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 1)
+        guard let focused = value(element, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID()
+        else { return "No window to move" }
+        let window = focused as! AXUIElement
+        guard !flag(window, "AXFullScreen") else { return "Leave full screen first" }
+        guard let frame = frame(window), let display = display(for: frame, in: displays) else { return "No window to move" }
+        var displays = displays
+        if move == .nextDisplay {
+            guard displays.count > 1 else { return "Only one screen connected" }
+            // The window would end up behind the full-screen app, out of sight.
+            displays.removeAll { $0.id != display.id && isFullScreen($0) }
+            guard displays.count > 1 else { return "The other screen is in full screen" }
+        }
+        guard let (target, area) = target(move, of: frame, on: display, in: displays) else { return nil }
+        self.move(window, to: target)
+        // Some windows don't get as small as asked for; keep those from hanging over the edge.
+        if let result = self.frame(window), result.maxX > area.maxX + 1 || result.maxY > area.maxY + 1 {
+            let x = max(min(result.minX, area.maxX - result.width), area.minX)
+            let y = max(min(result.minY, area.maxY - result.height), area.minY)
+            self.move(window, to: CGRect(origin: CGPoint(x: x, y: y), size: result.size))
+        }
+        return nil
+    }
+
+    /// Whether the display shows an app in full screen: only such windows cover the menu bar too.
+    static func isFullScreen(_ display: Display) -> Bool {
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        return windows.contains { window in
+            guard window[kCGWindowLayer as String] as? Int == 0, let bounds = window[kCGWindowBounds as String],
+                  let frame = CGRect(dictionaryRepresentation: bounds as! CFDictionary) else { return false }
+            return frame.contains(display.bounds.insetBy(dx: 1, dy: 1))
+        }
+    }
+
+    /// The new frame, and the usable area of the display it's on.
+    static func target(
+        _ move: WindowMove, of frame: CGRect, on display: Display, in displays: [Display]
+    ) -> (frame: CGRect, area: CGRect)? {
+        let area = display.area
+        switch move {
+        case .fill:
+            return (area, area)
+        case .nextDisplay:
+            guard let index = displays.firstIndex(where: { $0.id == display.id }) else { return nil }
+            let next = displays[(index + 1) % displays.count]
+            return (WindowSlot(app: "", display: display, frame: frame).frame(in: next.area), next.area)
+        case .left, .right:
+            let choices = [1.0 / 2, 1.0 / 3, 2.0 / 3].map { share in
+                let width = (area.width * share).rounded()
+                return CGRect(
+                    x: move == .left ? area.minX : area.maxX - width, y: area.minY, width: width, height: area.height)
+            }
+            // Terminals round their size to whole characters.
+            func isClose(_ a: CGRect) -> Bool {
+                abs(a.minX - frame.minX) < 40 && abs(a.width - frame.width) < 40 && abs(a.height - frame.height) < 40
+            }
+            let current = choices.firstIndex(where: isClose) ?? choices.count - 1
+            return (choices[(current + 1) % choices.count], area)
+        }
     }
 
     private static func display(for frame: CGRect, in displays: [Display]) -> Display? {

@@ -24,24 +24,37 @@ The widget sits on your desktop. The slider icon in the menu bar opens the same 
 - **Mic and camera:** shows which app is using a microphone and which camera is on.
 - **VPN:** shows which of Tailscale, Mullvad, WireGuard, Viscosity or macOS's own VPNs is on.
 - **Next meeting:** shows it from the Calendar app, with a button to join Teams, Zoom, Meet or Webex.
+- **Focus:** 25 or 50 minutes of work, then a break. Can switch to a mode while you work.
 - **Spotify and Plex:** play, pause and skip. Each shows while its app is open.
+- **Shortcut buttons:** run your shortcuts from the Shortcuts app. Choose them in Settings › Widget.
 - **Sound:** pick an output and set its volume. Monitors need the audio permission; nothing is recorded.
 - **Apps:** set the volume of each app that plays sound, or mute it.
 - **Microphone:** pick a microphone, set its level or mute it. **⌃⌥⌘M** mutes from any app; the menu bar icon shows it.
 - **Brightness:** changes the monitor itself, or dims the picture if the monitor doesn't respond.
 - **Batteries:** trackpad, keyboard, mouse and headphones.
-- **Mac health:** processor, memory, free disk space and network speed.
+- **Mac health:** processor, memory, free disk space and network speed, and which app to blame when the Mac is busy. Can also show your last backups.
 - **Dark mode:** switches the Mac and every app that follows it.
-- **Lock, Screens and Eject:** lock the Mac, turn the screens off, or eject all drives that aren't in use. Whether turning the screens off also locks the Mac depends on System Settings › Lock Screen.
+- **Lock, Screens and Eject:** lock the Mac, turn the screens off, or eject all drives that aren't in use. Whether turning the screens off also locks the Mac depends on System Settings › Lock Screen. Settings › General can make the button cover them in black instead, without locking.
+
+These work from any app:
+
+| Keys | |
+|---|---|
+| **⌃⌥⌘W** | Show the widget over your windows |
+| **⌃⌥⌘M** | Mute the microphone |
+| **⌃⌥⌘←** **⌃⌥⌘→** | Move the window to one side: half, then a third, then two thirds |
+| **⌃⌥⌘↑** | Fill the screen |
+| **⌃⌥⌘↓** | Send the window to the next screen |
+| **⌃⌥⌘1** to **9** | Switch to a mode, once chosen in Settings › Modes |
 
 ## Settings
 
 Gear menu › **Settings**:
 
-- **General:** open at login, and make the volume and brightness keys work on monitors. The keys need the Accessibility permission.
-- **Widget:** hide or reorder sections.
+- **General:** open at login, make the volume and brightness keys work on monitors, turn the keys above on or off, and keep your microphone when headphones connect. Volume and brightness keys and moving windows need the Accessibility permission.
+- **Widget:** hide or reorder sections, and choose shortcut buttons.
 - **Modes:** give a mode a shortcut from **⌃⌥⌘1** to **⌃⌥⌘9**, or let it run shortcuts from the Shortcuts app, such as one that turns on Do Not Disturb.
-- **Alerts:** upcoming meetings, breaks, a nearly full disk and low batteries.
+- **Alerts:** upcoming meetings, breaks, a nearly full disk, overdue backups and low batteries. Backups need the Full Disk Access permission.
 - **Evening:** dim the monitors from sunset to sunrise or at set times.
 
 Changing the code? Run `./setup-signing.sh` once first, or macOS asks for the permissions again after each rebuild.
