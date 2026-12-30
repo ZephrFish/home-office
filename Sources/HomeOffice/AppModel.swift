@@ -1,49 +1,19 @@
-import Foundation
+import AppKit
 import Observation
-
-/// A saved set of desk settings, identified by its name.
-struct DeskMode: Codable, Identifiable, Equatable {
-    struct Audio: Codable, Equatable {
-        let uid: String
-        let volume: Float
-        let muted: Bool
-
-        init(_ endpoint: AudioModel.Endpoint) {
-            uid = endpoint.uid
-            volume = endpoint.volume
-            muted = endpoint.muted
-        }
-
-        init(_ app: AudioModel.AppVolume) {
-            uid = app.id
-            volume = app.volume
-            muted = app.muted
-        }
-    }
-
-    let name: String
-    let output: Audio?
-    let input: Audio?
-    /// Nil in modes saved before apps were included.
-    let apps: [Audio]?
-    let brightness: [String: Double]
-    let keepsAwake: Bool
-    /// Nil in modes saved before dark mode was included.
-    let isDark: Bool?
-
-    var id: String { name }
-}
 
 @MainActor @Observable
 final class AppModel {
     let audio: AudioModel
     let displays = DisplayModel()
     let system = SystemModel()
+    let batteryAlerts = BatteryAlerts()
     let spotify = SpotifyModel()
     let plex = PlexModel()
     let camera = CameraModel()
     let calendar = CalendarModel()
+    let vpn = VPNModel()
     let appearance = AppearanceModel()
+    let layout = WidgetLayout()
     let volumeKeys: VolumeKeys
     let muteShortcut: MuteShortcut
     @ObservationIgnored var onPanelChange: (Bool) -> Void = { _ in }
@@ -60,32 +30,74 @@ final class AppModel {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(modes), forKey: "modes") }
     }
 
+    /// Why the windows couldn't be remembered.
+    private(set) var windowsProblem: String?
+
+    @ObservationIgnored private let hud = HUD()
+    @ObservationIgnored private var triggers = ModeTriggers()
+    /// Modes that switched on by themselves, with the settings from before.
+    @ObservationIgnored private var automatic: [ModeTriggers.Cause: (before: DeskMode, applied: DeskMode)] = [:]
+
     init() {
         audio = AudioModel()
-        let hud = HUD()
         volumeKeys = VolumeKeys(audio: audio, hud: hud)
         muteShortcut = MuteShortcut(audio: audio, hud: hud)
-        audio.onDevicesChange = { [system] in
+        audio.onDevicesChange = { [weak self] in
             Task {
                 // Headphones report their battery shortly after connecting.
                 try? await Task.sleep(for: .seconds(3))
-                await system.refreshAccessories()
+                await self?.refreshBatteries()
             }
         }
     }
 
-    /// Saves the current settings, replacing a mode of the same name.
-    func saveMode(named name: String) {
-        let mode = DeskMode(
+    func start() {
+        volumeKeys.start()
+        muteShortcut.update()
+        Task {
+            await batteryAlerts.start()
+            await displays.rescan()
+        }
+        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            Task { await self?.refreshBatteries() }
+        }
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkTriggers() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func refreshBatteries() async {
+        await system.refreshAccessories()
+        await batteryAlerts.check(system.accessories)
+    }
+
+    // MARK: Modes
+
+    private func currentSettings(name: String) -> DeskMode {
+        DeskMode(
             name: name,
-            output: audio.outputs.first { $0.id == audio.defaultOutput }.map(DeskMode.Audio.init),
-            input: audio.inputs.first { $0.id == audio.defaultInput }.map(DeskMode.Audio.init),
-            apps: audio.apps.map(DeskMode.Audio.init),
+            output: audio.outputs.first { $0.id == audio.defaultOutput }.map(Self.level),
+            input: audio.inputs.first { $0.id == audio.defaultInput }.map(Self.level),
+            apps: audio.apps.map { DeskMode.Audio(uid: $0.id, volume: $0.volume, muted: $0.muted) },
             brightness: Dictionary(uniqueKeysWithValues: displays.screens.map { ($0.id, $0.brightness) }),
             keepsAwake: system.isAwake,
             isDark: appearance.isDark)
+    }
+
+    private static func level(_ endpoint: AudioModel.Endpoint) -> DeskMode.Audio {
+        DeskMode.Audio(uid: endpoint.uid, volume: endpoint.volume, muted: endpoint.muted)
+    }
+
+    /// Saves the current settings. A mode of the same name is replaced but keeps its triggers and,
+    /// with their positions updated, its windows.
+    func saveMode(named name: String) {
+        var mode = currentSettings(name: name)
         if let index = modes.firstIndex(where: { $0.name == name }) {
+            mode.triggers = modes[index].triggers
+            mode.windows = modes[index].windows
             modes[index] = mode
+            if mode.windows != nil { Task { await setArrangesWindows(true, for: name) } }
         } else {
             modes.append(mode)
         }
@@ -93,6 +105,33 @@ final class AppModel {
 
     func delete(_ mode: DeskMode) {
         modes.removeAll { $0.id == mode.id }
+    }
+
+    func setTriggers(_ triggers: DeskMode.Triggers, for name: String) {
+        guard let index = modes.firstIndex(where: { $0.name == name }) else { return }
+        modes[index].triggers = triggers.isEmpty ? nil : triggers
+    }
+
+    /// Remembers where all windows are now, or forgets them.
+    func setArrangesWindows(_ arranges: Bool, for name: String) async {
+        windowsProblem = nil
+        var windows: [WindowSlot]?
+        if arranges {
+            guard AXIsProcessTrusted() else {
+                windowsProblem = "Allow Home Office under Accessibility, then try again."
+                volumeKeys.requestPermission()
+                return
+            }
+            let displays = WindowLayout.displays()
+            let found = await Task.detached { await WindowLayout.capture(on: displays) }.value
+            guard !found.isEmpty else {
+                windowsProblem = "No windows found. Leave full screen on your displays, then try again."
+                return
+            }
+            windows = found
+        }
+        guard let index = modes.firstIndex(where: { $0.name == name }) else { return }
+        modes[index].windows = windows
     }
 
     /// Devices that aren't connected are skipped.
@@ -112,5 +151,31 @@ final class AppModel {
         for (id, brightness) in mode.brightness { displays.setBrightness(brightness, for: id) }
         system.setAwake(mode.keepsAwake)
         if let isDark = mode.isDark { Task { await appearance.setDark(isDark) } }
+        if let windows = mode.windows, AXIsProcessTrusted() {
+            let displays = WindowLayout.displays()
+            Task.detached { await WindowLayout.arrange(windows, on: displays) }
+        }
+    }
+
+    private func checkTriggers() {
+        let conditions = ModeTriggers.Conditions(
+            isInCall: audio.isInCall, devices: Set(audio.outputs.map(\.uid)), now: Date())
+        for event in triggers.update(conditions, modes: modes) {
+            switch event {
+            case .begin(let name, let cause):
+                guard let mode = modes.first(where: { $0.name == name }) else { continue }
+                automatic[cause] = (currentSettings(name: name), mode)
+                apply(mode)
+                hud.show("bolt.fill", .message("Switched to \(name)"))
+            case .once(let name):
+                guard let mode = modes.first(where: { $0.name == name }) else { continue }
+                apply(mode)
+                hud.show("clock.fill", .message("Switched to \(name)"))
+            case .end(let cause):
+                guard let (before, applied) = automatic.removeValue(forKey: cause) else { continue }
+                apply(before.undoing(applied, current: currentSettings(name: before.name)))
+                hud.show("bolt.slash.fill", .message("\(applied.name) ended"))
+            }
+        }
     }
 }

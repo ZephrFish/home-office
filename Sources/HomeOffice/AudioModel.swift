@@ -13,6 +13,7 @@ final class AudioModel {
         let symbol: String
         let control: Control
         let canMute: Bool
+        let isBuiltIn: Bool
         var volume: Float
         var muted: Bool
     }
@@ -38,10 +39,20 @@ final class AudioModel {
     private(set) var apps: [AppVolume] = []
     /// Names of what is listening to any microphone.
     private(set) var microphoneUsers: [String] = []
+    /// An app for calls uses a microphone. Browsers count, as many calls happen in them.
+    private(set) var isInCall = false
     private(set) var defaultOutput: AudioObjectID?
     private(set) var defaultInput: AudioObjectID?
     private(set) var permission = CapturePermission.current
     private(set) var error: String?
+
+    private static let callApps: Set<String> = [
+        "com.microsoft.teams2", "com.microsoft.teams", "us.zoom.xos", "com.apple.FaceTime", "com.apple.mobilephone",
+        "com.apple.avconferenced",  // makes the calls for FaceTime
+        "com.tinyspeck.slackmacgap", "com.hnc.Discord", "Cisco-Systems.Spark", "com.webex.meetingmanager",
+        "net.whatsapp.WhatsApp", "org.whispersystems.signal-desktop",
+        "com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac", "org.mozilla.firefox",
+    ]
 
     @ObservationIgnored var onDevicesChange: () -> Void = {}
     @ObservationIgnored private let processReader = AudioProcessReader()
@@ -211,7 +222,8 @@ final class AudioModel {
         return Endpoint(
             id: id, uid: uid, name: HAL.string(id, kAudioObjectPropertyName) ?? uid,
             symbol: Self.symbol(transport, isOutput: isOutput), control: control,
-            canMute: control == .software || HAL.isSettable(id, mute), volume: volume, muted: muted)
+            canMute: control == .software || HAL.isSettable(id, mute),
+            isBuiltIn: transport == kAudioDeviceTransportTypeBuiltIn, volume: volume, muted: muted)
     }
 
     private static func volumeElements(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope) -> [UInt32] {
@@ -365,8 +377,11 @@ final class AudioModel {
         .sorted { $0.app.name.localizedStandardCompare($1.app.name) == .orderedAscending }
         if listed.map(\.id) != apps.map(\.id) { apps = listed }
 
-        let users = Set(processes.filter(\.usesMicrophone).map { $0.app?.name ?? "macOS" }).sorted()
+        let listening = processes.filter(\.usesMicrophone)
+        let users = Set(listening.map { $0.app?.name ?? "macOS" }).sorted()
         if users != microphoneUsers { microphoneUsers = users }
+        let inCall = listening.contains { Self.callApps.contains($0.app?.id ?? $0.bundleID ?? "") }
+        if inCall != isInCall { isInCall = inCall }
     }
 
     private func processesChanged() {

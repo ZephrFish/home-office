@@ -13,6 +13,7 @@ struct AudioApp: Identifiable {
 
 struct AudioProcess {
     let id: AudioObjectID
+    let bundleID: String?
     /// Nil for system services.
     let app: AudioApp?
     /// Output devices it is playing on right now.
@@ -38,7 +39,8 @@ final class AudioProcessReader {
             let usesMicrophone = HAL.value(
                 id, HAL.address(kAudioProcessPropertyIsRunningInput), as: UInt32.self) == 1
             return AudioProcess(
-                id: id, app: app(id, isActive: isPlaying || usesMicrophone), devices: Set(devices),
+                id: id, bundleID: HAL.string(id, kAudioProcessPropertyBundleID),
+                app: app(id, isActive: isPlaying || usesMicrophone), devices: Set(devices),
                 usesMicrophone: usesMicrophone)
         }
     }

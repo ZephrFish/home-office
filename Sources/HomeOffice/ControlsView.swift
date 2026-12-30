@@ -6,22 +6,88 @@ struct ControlsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ModesSection(model: model)
-            InUseRow(microphone: model.audio.microphoneUsers, camera: model.camera.active)
-            if model.calendar.isShown { MeetingSection(calendar: model.calendar) }
-            if model.spotify.isRunning { SpotifySection(spotify: model.spotify) }
-            if model.plex.isRunning { PlexSection(plex: model.plex) }
-            OutputSection(audio: model.audio)
-            AppsSection(audio: model.audio)
-            InputSection(audio: model.audio)
-            DisplaySection(displays: model.displays)
-            BatterySection(accessories: model.system.accessories)
-            Divider()
-            SystemSection(model: model)
+            if model.layout.isEditing {
+                LayoutEditor(layout: model.layout)
+            } else {
+                ForEach(model.layout.visible, content: section)
+            }
         }
         .padding(16)
         .frame(width: 320)
         .fixedSize(horizontal: false, vertical: true)
-        .task { await model.system.refreshAccessories() }
+        .task { await model.refreshBatteries() }
+    }
+
+    @ViewBuilder
+    private func section(_ section: WidgetSection) -> some View {
+        switch section {
+        case .status: InUseRow(microphone: model.audio.microphoneUsers, camera: model.camera.active)
+        case .vpn: VPNRow(vpn: model.vpn)
+        case .meeting: MeetingSection(calendar: model.calendar)
+        case .media:
+            if model.spotify.isRunning { SpotifySection(spotify: model.spotify) }
+            if model.plex.isRunning { PlexSection(plex: model.plex) }
+        case .sound: OutputSection(audio: model.audio)
+        case .apps: AppsSection(audio: model.audio)
+        case .microphone: InputSection(audio: model.audio)
+        case .brightness: DisplaySection(displays: model.displays)
+        case .batteries: BatterySection(accessories: model.system.accessories, alerts: model.batteryAlerts)
+        case .switches: SystemSection(model: model)
+        }
+    }
+}
+
+private struct LayoutEditor: View {
+    let layout: WidgetLayout
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Sections").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Done") { layout.isEditing = false }.controlSize(.small)
+            }
+            ForEach(layout.order) { section in
+                HStack(spacing: 12) {
+                    Toggle(section.title, isOn: Binding(
+                        get: { !layout.hidden.contains(section) }, set: { layout.setHidden(!$0, section) }))
+                    Spacer()
+                    move(section, by: -1, "chevron.up", "Move \(section.title) up")
+                    move(section, by: 1, "chevron.down", "Move \(section.title) down")
+                }
+            }
+        }
+    }
+
+    private func move(_ section: WidgetSection, by offset: Int, _ symbol: String, _ label: String) -> some View {
+        Button { layout.move(section, by: offset) } label: {
+            Image(systemName: symbol).frame(width: 20, height: 20).contentShape(.rect).accessibilityLabel(label)
+        }
+        .buttonStyle(.plain)
+        .disabled(!layout.canMove(section, by: offset))
+        .help(label)
+    }
+}
+
+private struct VPNRow: View {
+    let vpn: VPNModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            let isOn = !vpn.connections.isEmpty
+            let names = vpn.connections.map(\.name).joined(separator: ", ")
+            Image(systemName: isOn ? "lock.shield.fill" : "lock.shield").frame(width: 20)
+                .foregroundStyle(isOn ? .green : .secondary)
+            Text(isOn ? names : "VPN off").lineLimit(1).foregroundStyle(isOn ? .primary : .secondary)
+                .help(isOn ? "Connected: \(names)" : "No VPN is connected")
+                .accessibilityLabel(isOn ? "VPN connected: \(names)" : "VPN off")
+            Spacer()
+            if vpn.needsViscosityPermission {
+                Button("Allow Viscosity…") { Task { await vpn.allowViscosity() } }.controlSize(.small)
+                    .help("Lets Home Office ask Viscosity which connections are on")
+            }
+        }
+        .font(.callout)
     }
 }
 
@@ -122,6 +188,8 @@ private struct MeetingSection: View {
 
 private struct BatterySection: View {
     let accessories: [SystemModel.Accessory]
+    let alerts: BatteryAlerts
+    @Environment(\.openURL) private var openURL
     @AppStorage("expanded.batteries") private var isExpanded = true
 
     var body: some View {
@@ -145,14 +213,105 @@ private struct BatterySection: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
+                    if alerts.isOn, alerts.status == .notDetermined {
+                        permission("Get an alert when one runs low.", "Allow…") {
+                            Task { await alerts.requestPermission() }
+                        }
+                    } else if alerts.isOn, alerts.status == .denied {
+                        permission("Low battery alerts need notifications.", "Settings…") {
+                            openURL(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private func permission(_ text: String, _ button: String, action: @escaping () -> Void) -> some View {
+        HStack {
+            Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(button, action: action).controlSize(.small)
+        }
+    }
+}
+
+/// When a mode switches on by itself, and whether it arranges windows.
+private struct ModeEditor: View {
+    let model: AppModel
+    let mode: DeskMode
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Switch to \(mode.name) by itself").font(.subheadline.bold())
+            Toggle("When a call starts", isOn: binding(\.onCall))
+            HStack {
+                Text("When this connects:").font(.callout).accessibilityHidden(true)
+                Picker("When this connects", selection: binding(\.device)) {
+                    Text("Off").tag(DeskMode.Triggers.Device?.none)
+                    ForEach(devices, id: \.self) { Text($0.name).tag(DeskMode.Triggers.Device?.some($0)) }
+                }
+                .labelsHidden()
+            }
+            HStack {
+                Toggle("Every day at", isOn: Binding(
+                    get: { triggers.time != nil }, set: { set(\.time, $0 ? 9 * 60 : nil) }))
+                if let time = triggers.time {
+                    DatePicker("Time", selection: Binding(
+                        get: {
+                            Calendar.current.date(bySettingHour: time / 60, minute: time % 60, second: 0, of: Date()) ?? Date()
+                        },
+                        set: {
+                            let parts = Calendar.current.dateComponents([.hour, .minute], from: $0)
+                            set(\.time, (parts.hour ?? 0) * 60 + (parts.minute ?? 0))
+                        }), displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                }
+            }
+            if triggers.time != nil {
+                Toggle("Weekdays only", isOn: binding(\.isWeekdaysOnly)).padding(.leading, 20)
+            }
+            Divider()
+            Toggle("Open and arrange windows as they are now", isOn: Binding(
+                get: { mode.windows != nil }, set: { on in Task { await model.setArrangesWindows(on, for: mode.name) } }))
+            if let problem = model.windowsProblem {
+                Text(problem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else if let windows = mode.windows {
+                Text("Remembers \(windows.count) windows from \(Set(windows.map(\.app)).count) apps.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Done", action: close)
+            }
+        }
+        .controlSize(.small)
+    }
+
+    private var triggers: DeskMode.Triggers { mode.triggers ?? DeskMode.Triggers() }
+
+    /// Connected outputs besides the built-in one, and the one already chosen.
+    private var devices: [DeskMode.Triggers.Device] {
+        var devices = model.audio.outputs.filter { !$0.isBuiltIn }.map { DeskMode.Triggers.Device(uid: $0.uid, name: $0.name) }
+        if let chosen = triggers.device, !devices.contains(chosen) { devices.append(chosen) }
+        return devices
+    }
+
+    private func binding<Value>(_ path: WritableKeyPath<DeskMode.Triggers, Value>) -> Binding<Value> {
+        Binding(get: { triggers[keyPath: path] }, set: { set(path, $0) })
+    }
+
+    private func set<Value>(_ path: WritableKeyPath<DeskMode.Triggers, Value>, _ value: Value) {
+        var triggers = triggers
+        triggers[keyPath: path] = value
+        model.setTriggers(triggers, for: mode.name)
     }
 }
 
 private struct ModesSection: View {
     let model: AppModel
+    @State private var editing: String?
     @State private var isNaming = false
     @State private var name = ""
     @FocusState private var isFocused: Bool
@@ -190,14 +349,24 @@ private struct ModesSection: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))], spacing: 8) {
                     ForEach(model.modes) { mode in
                         Button { model.apply(mode) } label: {
-                            Text(mode.name).lineLimit(1).frame(maxWidth: .infinity)
+                            HStack(spacing: 4) {
+                                if mode.triggers != nil {
+                                    Image(systemName: "bolt.fill").font(.caption2).accessibilityLabel("Automatic")
+                                }
+                                Text(mode.name).lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                         .help(mode.name)
                         .contextMenu {
+                            Button("Automation and Windows…") { editing = mode.name }
                             Button("Update to Current Settings") { model.saveMode(named: mode.name) }
                             Button("Delete", role: .destructive) { model.delete(mode) }
                         }
                     }
+                }
+                if let mode = model.modes.first(where: { $0.name == editing }) {
+                    ModeEditor(model: model, mode: mode) { editing = nil }
                 }
             }
         }
@@ -219,8 +388,9 @@ private struct SettingsMenu: View {
     var body: some View {
         Menu {
             Toggle("Show on Desktop", isOn: Binding(get: { model.showsPanel }, set: { model.showsPanel = $0 }))
-            Toggle("Show Next Meeting", isOn: Binding(
-                get: { model.calendar.isShown }, set: { model.calendar.isShown = $0 }))
+            Button("Choose Sections…") { model.layout.isEditing = true }
+            Toggle("Low Battery Alerts", isOn: Binding(
+                get: { model.batteryAlerts.isOn }, set: { model.batteryAlerts.isOn = $0 }))
             Toggle(
                 model.muteShortcut.isTaken
                     ? "Mute Mic with \(MuteShortcut.keys) (used by another app)" : "Mute Mic with \(MuteShortcut.keys)",

@@ -49,24 +49,9 @@ final class SystemModel {
     }
 
     func refreshAccessories() async {
-        let headphones = await Self.headphones()
-        accessories = headphones + Self.inputDevices()
-    }
-
-    /// Only this report has the batteries of headphones, with each earbud and the case.
-    private nonisolated static func headphones() async -> [Accessory] {
-        await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                process.executableURL = URL(filePath: "/usr/sbin/system_profiler")
-                process.arguments = ["-json", "SPBluetoothDataType"]
-                let output = Pipe()
-                process.standardOutput = output
-                process.standardError = FileHandle.nullDevice
-                guard (try? process.run()) != nil else { return done.resume(returning: []) }
-                done.resume(returning: headphones(report: output.fileHandleForReading.readDataToEndOfFile()))
-            }
-        }
+        // Only this report has the batteries of headphones, with each earbud and the case.
+        let report = await Command.output("/usr/sbin/system_profiler", "-json", "SPBluetoothDataType")
+        accessories = Self.headphones(report: report) + Self.inputDevices()
     }
 
     nonisolated static func headphones(report: Data) -> [Accessory] {

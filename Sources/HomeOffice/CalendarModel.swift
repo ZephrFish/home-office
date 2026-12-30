@@ -72,13 +72,6 @@ final class CalendarModel {
     private(set) var next: Meeting?
     private(set) var now = Date()
 
-    var isShown = UserDefaults.standard.object(forKey: "showsMeeting") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(isShown, forKey: "showsMeeting")
-            refresh()
-        }
-    }
-
     @ObservationIgnored private let store = EKEventStore()
 
     init() {
@@ -91,12 +84,15 @@ final class CalendarModel {
     }
 
     func requestAccess() async {
-        _ = try? await store.requestFullAccessToEvents()
+        do {
+            _ = try await store.requestFullAccessToEvents()
+        } catch {
+            NSLog("Calendar access: \(error)")
+        }
         refresh()
     }
 
     @objc private func refresh() {
-        guard isShown else { return }
         now = Date()
         status = EKEventStore.authorizationStatus(for: .event)
         guard status == .fullAccess else {

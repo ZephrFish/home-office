@@ -24,17 +24,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.onPanelChange = { [weak self] in self?.showPanel($0) }
         showPanel(model.showsPanel)
-        model.volumeKeys.start()
-        model.muteShortcut.update()
-        Task { await model.displays.rescan() }
+        model.start()
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(screensChanged), name: NSWorkspace.didWakeNotification, object: nil)
-        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [model] _ in
-            Task { await model.system.refreshAccessories() }
-        }
     }
 
     /// Monitors need a moment after connecting or waking before they answer.
