@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum DeskActions {
@@ -6,6 +7,23 @@ enum DeskActions {
         guard let framework = dlopen("/System/Library/PrivateFrameworks/login.framework/login", RTLD_LAZY),
               let symbol = dlsym(framework, "SACLockScreenImmediate") else { return false }
         _ = unsafeBitCast(symbol, to: (@convention(c) () -> Int32).self)()
+        return true
+    }
+
+    /// Seconds since the keyboard, mouse or trackpad was last touched, even if nothing moved.
+    static var idleTime: TimeInterval {
+        // All bits set stands for any kind of input.
+        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
+    }
+
+    /// Any input turns the screens back on, so this first waits for the hand to leave the trackpad.
+    /// Gives up if that takes too long.
+    static func waitForPause(of pause: TimeInterval = 2, timeout: TimeInterval = 15) async -> Bool {
+        let start = Date()
+        while idleTime < pause {
+            guard Date().timeIntervalSince(start) < timeout else { return false }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
         return true
     }
 

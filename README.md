@@ -32,7 +32,7 @@ The widget sits on your desktop. The slider icon in the menu bar opens the same 
 - **Batteries:** trackpad, keyboard, mouse and headphones.
 - **Mac health:** processor, memory, free disk space and network speed.
 - **Dark mode:** switches the Mac and every app that follows it.
-- **Lock, Screens and Eject:** lock the Mac, turn the screens off, or eject all drives that aren't in use.
+- **Lock, Screens and Eject:** lock the Mac, turn the screens off, or eject all drives that aren't in use. Whether turning the screens off also locks the Mac depends on System Settings › Lock Screen.
 
 ## Settings
 

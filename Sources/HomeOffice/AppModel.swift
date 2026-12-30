@@ -220,6 +220,8 @@ final class AppModel {
     }
 
     func turnScreensOff() async {
+        hud.show("display", .message("Let go to turn screens off"))
+        guard await DeskActions.waitForPause() else { return }
         if await !DeskActions.turnScreensOff() {
             hud.show("exclamationmark.triangle.fill", .message("Couldn’t turn the screens off"))
         }

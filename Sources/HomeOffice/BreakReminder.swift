@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 import Observation
 
@@ -53,10 +52,8 @@ final class BreakReminder {
 
     func check(isInCall: Bool) {
         guard isOn else { return }
-        // All bits set stands for any kind of input.
-        let idle = CGEventSource.secondsSinceLastEventType(
-            .combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-        guard timer.update(at: Date(), idle: idle, limit: Double(minutes * 60), isInCall: isInCall) else { return }
+        guard timer.update(
+            at: Date(), idle: DeskActions.idleTime, limit: Double(minutes * 60), isInCall: isInCall) else { return }
         Task {
             await notifier.send(
                 id: "break", title: "Time for a break", message: "You’ve been at your desk for \(minutes) minutes.")
