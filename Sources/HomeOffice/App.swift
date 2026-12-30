@@ -5,7 +5,10 @@ struct HomeOfficeApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
-        MenuBarExtra("Home Office", systemImage: "slider.horizontal.3") {
+        MenuBarExtra(
+            delegate.model.audio.isMicrophoneMuted ? "Home Office, microphone muted" : "Home Office",
+            systemImage: delegate.model.audio.isMicrophoneMuted ? "mic.slash.fill" : "slider.horizontal.3"
+        ) {
             ControlsView(model: delegate.model)
         }
         .menuBarExtraStyle(.window)
@@ -22,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onPanelChange = { [weak self] in self?.showPanel($0) }
         showPanel(model.showsPanel)
         model.volumeKeys.start()
+        model.muteShortcut.update()
         Task { await model.displays.rescan() }
 
         NotificationCenter.default.addObserver(

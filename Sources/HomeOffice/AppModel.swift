@@ -28,6 +28,8 @@ struct DeskMode: Codable, Identifiable, Equatable {
     let apps: [Audio]?
     let brightness: [String: Double]
     let keepsAwake: Bool
+    /// Nil in modes saved before dark mode was included.
+    let isDark: Bool?
 
     var id: String { name }
 }
@@ -40,7 +42,10 @@ final class AppModel {
     let spotify = SpotifyModel()
     let plex = PlexModel()
     let camera = CameraModel()
+    let calendar = CalendarModel()
+    let appearance = AppearanceModel()
     let volumeKeys: VolumeKeys
+    let muteShortcut: MuteShortcut
     @ObservationIgnored var onPanelChange: (Bool) -> Void = { _ in }
 
     var showsPanel = UserDefaults.standard.object(forKey: "showsPanel") as? Bool ?? true {
@@ -57,7 +62,9 @@ final class AppModel {
 
     init() {
         audio = AudioModel()
-        volumeKeys = VolumeKeys(audio: audio)
+        let hud = HUD()
+        volumeKeys = VolumeKeys(audio: audio, hud: hud)
+        muteShortcut = MuteShortcut(audio: audio, hud: hud)
         audio.onDevicesChange = { [system] in
             Task {
                 // Headphones report their battery shortly after connecting.
@@ -75,7 +82,8 @@ final class AppModel {
             input: audio.inputs.first { $0.id == audio.defaultInput }.map(DeskMode.Audio.init),
             apps: audio.apps.map(DeskMode.Audio.init),
             brightness: Dictionary(uniqueKeysWithValues: displays.screens.map { ($0.id, $0.brightness) }),
-            keepsAwake: system.isAwake)
+            keepsAwake: system.isAwake,
+            isDark: appearance.isDark)
         if let index = modes.firstIndex(where: { $0.name == name }) {
             modes[index] = mode
         } else {
@@ -103,5 +111,6 @@ final class AppModel {
         }
         for (id, brightness) in mode.brightness { displays.setBrightness(brightness, for: id) }
         system.setAwake(mode.keepsAwake)
+        if let isDark = mode.isDark { Task { await appearance.setDark(isDark) } }
     }
 }

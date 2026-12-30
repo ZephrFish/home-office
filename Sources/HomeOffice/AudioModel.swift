@@ -107,6 +107,35 @@ final class AudioModel {
         apply(inputs[index], scope: kAudioObjectPropertyScopeInput)
     }
 
+    var isMicrophoneMuted: Bool { inputs.first { $0.id == defaultInput }?.muted ?? false }
+
+    /// Mutes every microphone, as apps may use another than the selected one. Unmuting leaves
+    /// alone those that were muted some other way, except the selected one.
+    func setMicrophonesMuted(_ muted: Bool) {
+        let key = "mutedMicrophones"
+        var ours = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        for input in inputs where input.canMute && input.muted != muted {
+            if muted {
+                ours.insert(input.uid)
+            } else {
+                guard ours.remove(input.uid) != nil || input.id == defaultInput else { continue }
+            }
+            setInputMuted(muted, for: input.id)
+        }
+        UserDefaults.standard.set(ours.sorted(), forKey: key)
+    }
+
+    /// Microphones selected or in use that aren't muted, according to the devices themselves.
+    func liveMicrophones() -> [String] {
+        inputs.filter {
+            let mute = HAL.address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeInput)
+            let isRunning = HAL.address(kAudioDevicePropertyDeviceIsRunningSomewhere)
+            return ($0.id == defaultInput || HAL.value($0.id, isRunning, as: UInt32.self) == 1)
+                && HAL.value($0.id, mute, as: UInt32.self) != 1
+        }
+        .map(\.name)
+    }
+
     func setAppVolume(_ volume: Float, for id: String) {
         guard let index = apps.firstIndex(where: { $0.id == id }) else { return }
         apps[index].volume = volume

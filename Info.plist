@@ -21,7 +21,9 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Home Office uses this for its Spotify play, pause and skip buttons.</string>
+	<string>Home Office uses this for its Spotify buttons and its dark mode switch.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Home Office shows your next meeting with a button to join it. It never changes your calendar.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Home Office uses this to set the volume of apps, and of monitors that macOS can't control. Nothing is recorded or stored.</string>
 </dict>

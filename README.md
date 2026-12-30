@@ -20,11 +20,13 @@ The widget sits on your desktop. The slider icon in the menu bar opens the same 
 - **Sections:** click a title to collapse or expand it.
 - **Modes:** press **+** to save the current settings, then click a mode to bring them back. Right-click to update or delete.
 - **Mic and camera:** shows which app is using a microphone and which camera is on.
+- **Next meeting:** shows it from the Calendar app, with a button to join Teams, Zoom, Meet or Webex.
 - **Spotify and Plex:** play, pause and skip. Each shows while its app is open.
 - **Sound:** pick an output and set its volume. Monitors need the audio permission; nothing is recorded.
 - **Apps:** set the volume of each app that plays sound, or mute it.
-- **Microphone:** pick a microphone, set its level or mute it.
+- **Microphone:** pick a microphone, set its level or mute it. **⌃⌥⌘M** mutes from any app; the menu bar icon shows it.
 - **Brightness:** changes the monitor itself, or dims the picture if the monitor doesn't respond.
+- **Dark mode:** switches the Mac and every app that follows it.
 - **Volume keys:** makes the keyboard's volume keys work on monitors. Needs the Accessibility permission.
 - **Gear menu:** open at login, hide from the desktop, or quit.
 

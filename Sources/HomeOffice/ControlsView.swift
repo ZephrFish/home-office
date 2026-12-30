@@ -7,6 +7,7 @@ struct ControlsView: View {
         VStack(alignment: .leading, spacing: 16) {
             ModesSection(model: model)
             InUseRow(microphone: model.audio.microphoneUsers, camera: model.camera.active)
+            if model.calendar.isShown { MeetingSection(calendar: model.calendar) }
             if model.spotify.isRunning { SpotifySection(spotify: model.spotify) }
             if model.plex.isRunning { PlexSection(plex: model.plex) }
             OutputSection(audio: model.audio)
@@ -71,6 +72,51 @@ private struct InUseRow: View {
         .help(isOn ? "\(name) in use: \(detail)" : detail)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isOn ? "\(name) in use: \(detail)" : detail)
+    }
+}
+
+private struct MeetingSection: View {
+    let calendar: CalendarModel
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        HStack {
+            Image(systemName: "calendar").frame(width: 20)
+            switch calendar.status {
+            case .fullAccess:
+                if let meeting = calendar.next {
+                    VStack(alignment: .leading) {
+                        Text(meeting.title).lineLimit(1)
+                        Text(meeting.timing(at: calendar.now)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .help(meeting.title)
+                    Spacer()
+                    if let link = meeting.link { join(link, isSoon: meeting.isJoinable(at: calendar.now)) }
+                } else {
+                    Text("No meetings in the next 24 hours").foregroundStyle(.secondary)
+                }
+            case .notDetermined:
+                Text("See your next meeting").foregroundStyle(.secondary)
+                Spacer()
+                Button("Allow…") { Task { await calendar.requestAccess() } }.controlSize(.small)
+            default:
+                Text("Calendar access is off").foregroundStyle(.secondary)
+                Spacer()
+                Button("Settings…") {
+                    openURL(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")!)
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func join(_ link: URL, isSoon: Bool) -> some View {
+        if isSoon {
+            Button("Join") { openURL(link) }.buttonStyle(.borderedProminent)
+        } else {
+            Button("Join") { openURL(link) }
+        }
     }
 }
 
@@ -173,6 +219,12 @@ private struct SettingsMenu: View {
     var body: some View {
         Menu {
             Toggle("Show on Desktop", isOn: Binding(get: { model.showsPanel }, set: { model.showsPanel = $0 }))
+            Toggle("Show Next Meeting", isOn: Binding(
+                get: { model.calendar.isShown }, set: { model.calendar.isShown = $0 }))
+            Toggle(
+                model.muteShortcut.isTaken
+                    ? "Mute Mic with \(MuteShortcut.keys) (used by another app)" : "Mute Mic with \(MuteShortcut.keys)",
+                isOn: Binding(get: { model.muteShortcut.isOn }, set: { model.muteShortcut.isOn = $0 }))
             Toggle("Open at Login", isOn: Binding(
                 get: { model.system.opensAtLogin }, set: model.system.setOpensAtLogin))
             Divider()
@@ -376,7 +428,7 @@ private struct InputSection: View {
                         symbol: input.muted ? "mic.slash.fill" : "mic.fill",
                         muted: input.canMute ? input.muted : nil,
                         setLevel: { audio.setInputVolume(Float($0), for: input.id) },
-                        setMuted: { audio.setInputMuted($0, for: input.id) })
+                        setMuted: { audio.setMicrophonesMuted($0) })
                 } else {
                     Text("This microphone has no level control.").font(.caption).foregroundStyle(.secondary)
                 }
@@ -452,6 +504,13 @@ private struct SystemSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            row("Dark mode", isOn: Binding(
+                get: { model.appearance.isDark }, set: { dark in Task { await model.appearance.setDark(dark) } }))
+            if model.appearance.isDenied {
+                Text("Allow Home Office to control System Events in System Settings › Privacy & Security › Automation.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             row("Keep awake", isOn: Binding(get: { model.system.isAwake }, set: model.system.setAwake))
             row("Volume keys control monitors", isOn: Binding(
                 get: { model.volumeKeys.isOn }, set: { model.volumeKeys.isOn = $0 }))

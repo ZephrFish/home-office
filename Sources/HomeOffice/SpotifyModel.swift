@@ -32,10 +32,10 @@ final class SpotifyModel {
     }
 
     func send(_ command: Command) async {
-        let status = await Self.permission(ask: true)
+        let status = await Automation.permission(for: Self.bundleID, ask: true)
         isDenied = status == OSStatus(errAEEventNotPermitted)
         guard status == noErr else { return }
-        Self.run(command.rawValue)
+        Automation.run(command.rawValue, in: Self.bundleID)
         // Fills in the track the first time; afterwards Spotify announces changes itself.
         if track == nil { readState() }
     }
@@ -48,7 +48,7 @@ final class SpotifyModel {
             isPlaying = false
         } else if !wasRunning {
             // Don't bring up a permission prompt before the buttons are used.
-            Task { if await Self.permission(ask: false) == noErr { readState() } }
+            Task { if await Automation.permission(for: Self.bundleID, ask: false) == noErr { readState() } }
         }
     }
 
@@ -61,28 +61,9 @@ final class SpotifyModel {
     }
 
     private func readState() {
-        guard let reply = Self.run("get {player state as text, name of current track, artist of current track}"),
-              reply.numberOfItems == 3 else { return }
+        let query = "get {player state as text, name of current track, artist of current track}"
+        guard let reply = Automation.run(query, in: Self.bundleID), reply.numberOfItems == 3 else { return }
         isPlaying = reply.atIndex(1)?.stringValue == "playing"
         track = Track(name: reply.atIndex(2)?.stringValue ?? "", artist: reply.atIndex(3)?.stringValue ?? "")
-    }
-
-    @discardableResult
-    private static func run(_ command: String) -> NSAppleEventDescriptor? {
-        var error: NSDictionary?
-        let reply = NSAppleScript(source: "tell application id \"\(bundleID)\" to \(command)")?.executeAndReturnError(&error)
-        if let error { NSLog("Spotify: \(error)") }
-        return error == nil ? reply : nil
-    }
-
-    /// Blocks while macOS shows its prompt, so it stays off the main thread.
-    private nonisolated static func permission(ask: Bool) async -> OSStatus {
-        await withCheckedContinuation { done in
-            DispatchQueue.global().async {
-                let target = NSAppleEventDescriptor(bundleIdentifier: "com.spotify.client")
-                done.resume(returning: AEDeterminePermissionToAutomateTarget(
-                    target.aeDesc, typeWildCard, typeWildCard, ask))
-            }
-        }
     }
 }
