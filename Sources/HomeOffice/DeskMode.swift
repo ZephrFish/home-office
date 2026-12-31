@@ -7,10 +7,13 @@ struct DeskMode: Codable, Identifiable, Equatable {
         let uid: String
         let volume: Float
         let muted: Bool
+        /// For an app, the device it always plays on, or empty if it follows the selected output.
+        var output: String?
 
         /// Devices round the levels they are given.
         func isClose(to other: Audio) -> Bool {
             uid == other.uid && muted == other.muted && abs(volume - other.volume) < 0.04
+                && (other.output == nil || output == other.output)
         }
     }
 

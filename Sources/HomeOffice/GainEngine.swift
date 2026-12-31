@@ -30,7 +30,15 @@ final class GainEngine {
     /// The processes an engine controls.
     enum Source: Equatable {
         case only(Set<AudioObjectID>)
+        /// Whatever device they play on, to be heard on the engine's device instead.
+        case moved(Set<AudioObjectID>)
         case allExcept(Set<AudioObjectID>)
+
+        var processes: Set<AudioObjectID> {
+            switch self {
+            case .only(let processes), .moved(let processes), .allExcept(let processes): processes
+            }
+        }
     }
 
     static let aggregatePrefix = "local.zephr.homeoffice."
@@ -61,6 +69,7 @@ final class GainEngine {
         let processes = Self.processes(source, own: own)
         description = switch source {
         case .only: CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
+        case .moved: CATapDescription(stereoMixdownOfProcesses: processes)
         case .allExcept: CATapDescription(excludingProcesses: processes, deviceUID: deviceUID, stream: 0)
         }
         description.name = "Home Office volume"
@@ -109,7 +118,7 @@ final class GainEngine {
 
     private static func processes(_ source: Source, own: AudioObjectID) -> [AudioObjectID] {
         switch source {
-        case .only(let processes): processes.sorted()
+        case .only(let processes), .moved(let processes): processes.sorted()
         // Tapping our own output would mute it.
         case .allExcept(let processes): processes.union([own]).sorted()
         }

@@ -19,7 +19,16 @@ final class SystemModel {
         let batteries: [Battery]
     }
 
+    /// Headphones or a speaker that could be connected.
+    struct PairedAudio: Identifiable, Equatable {
+        let address: String
+        let name: String
+
+        var id: String { address }
+    }
+
     private(set) var accessories: [Accessory] = []
+    private(set) var pairedAudio: [PairedAudio] = []
     private(set) var opensAtLogin = SMAppService.mainApp.status == .enabled
     @ObservationIgnored private var assertion: IOPMAssertionID?
 
@@ -52,12 +61,27 @@ final class SystemModel {
         // Only this report has the batteries of headphones, with each earbud and the case.
         let report = await Command.output("/usr/sbin/system_profiler", "-json", "SPBluetoothDataType")
         accessories = Self.headphones(report: report) + Self.inputDevices()
+        pairedAudio = Self.pairedAudio(report: report)
+    }
+
+    private nonisolated static func devices(_ key: String, in report: Data) -> [(name: String, details: [String: Any])] {
+        let root = try? JSONSerialization.jsonObject(with: report) as? [String: [[String: Any]]]
+        let devices = root?["SPBluetoothDataType"]?.first?[key] as? [[String: [String: Any]]] ?? []
+        return devices.flatMap { $0 }.map { ($0.key, $0.value) }
+    }
+
+    /// The ones that aren't connected to this Mac.
+    nonisolated static func pairedAudio(report: Data) -> [PairedAudio] {
+        devices("device_not_connected", in: report).compactMap { name, details in
+            guard ["Headphones", "Headset", "Speaker"].contains(details["device_minorType"] as? String),
+                  let address = (details["device_address"] as? String).flatMap(HeadphonesModel.address) else { return nil }
+            return PairedAudio(address: address, name: name)
+        }
+        .sorted { $0.name < $1.name }
     }
 
     nonisolated static func headphones(report: Data) -> [Accessory] {
-        let root = try? JSONSerialization.jsonObject(with: report) as? [String: [[String: Any]]]
-        let connected = root?["SPBluetoothDataType"]?.first?["device_connected"] as? [[String: [String: Any]]] ?? []
-        return connected.flatMap { $0 }.compactMap { name, details in
+        devices("device_connected", in: report).compactMap { name, details in
             guard ["Headphones", "Headset"].contains(details["device_minorType"] as? String) else { return nil }
             let parts = [("Left", "L"), ("Right", "R"), ("Case", "Case"), ("Main", nil)] as [(String, String?)]
             let batteries = parts.compactMap { key, part -> Accessory.Battery? in

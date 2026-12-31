@@ -6,6 +6,7 @@ struct ControlsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ModesSection(model: model)
+            if let version = model.updates.available { UpdateRow(version: version, updates: model.updates) }
             ForEach(model.layout.visible, content: section)
         }
         .padding(16)
@@ -17,25 +18,81 @@ struct ControlsView: View {
     @ViewBuilder
     private func section(_ section: WidgetSection) -> some View {
         switch section {
-        case .status: InUseRow(microphone: model.audio.microphoneUsers, camera: model.camera.active)
+        case .status:
+            Button { model.onShowCheck() } label: {
+                InUseRow(microphone: model.audio.microphoneUsers, camera: model.camera.active).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Checks your camera and microphone")
         case .vpn: VPNRow(vpn: model.vpn)
         case .meeting: MeetingSection(calendar: model.calendar)
+        case .clocks:
+            if !model.clocks.zones.isEmpty { ClockSection(zones: model.clocks.zones) }
         case .focus: FocusSection(focus: model.focus)
         case .media:
             if model.spotify.isRunning { SpotifySection(spotify: model.spotify) }
             if model.plex.isRunning { PlexSection(plex: model.plex) }
         case .shortcuts:
             if !model.shortcuts.buttons.isEmpty { ShortcutSection(shortcuts: model.shortcuts) }
-        case .sound: OutputSection(audio: model.audio)
+        case .sound: OutputSection(audio: model.audio, headphones: model.headphones, paired: model.system.pairedAudio)
         case .apps: AppsSection(audio: model.audio)
         case .microphone: InputSection(audio: model.audio)
-        case .brightness: DisplaySection(displays: model.displays)
+        case .brightness: DisplaySection(model: model)
         case .batteries:
             BatterySection(accessories: model.system.accessories, alerts: model.batteryAlerts, notifier: model.notifier)
         case .health: HealthSection(health: model.health, backup: model.backup)
         case .switches: SystemSection(model: model)
         case .desk: DeskSection(model: model)
         }
+    }
+}
+
+private struct UpdateRow: View {
+    let version: Version
+    let updates: UpdateModel
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        HStack {
+            Image(systemName: "arrow.down.circle.fill").frame(width: 20).foregroundStyle(.tint)
+            Text("Version \(version.description) is out").lineLimit(1)
+            Spacer()
+            Button("View") { openURL(UpdateModel.page) }.controlSize(.small)
+                .help("Open the download page. With Homebrew, run: brew upgrade home-office")
+            Button { updates.skip() } label: {
+                Image(systemName: "xmark").font(.caption).frame(width: 16, height: 16).contentShape(.rect)
+                    .accessibilityLabel("Skip this version")
+            }
+            .buttonStyle(.plain).foregroundStyle(.secondary).help("Skip this version")
+        }
+    }
+}
+
+private struct ClockSection: View {
+    let zones: [String]
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            VStack(spacing: 6) {
+                ForEach(zones, id: \.self) { id in
+                    if let zone = TimeZone(identifier: id) { row(id, zone, at: context.date) }
+                }
+            }
+        }
+    }
+
+    private func row(_ id: String, _ zone: TimeZone, at date: Date) -> some View {
+        var time = Date.FormatStyle(date: .omitted, time: .shortened)
+        time.timeZone = zone
+        return HStack {
+            Image(systemName: "clock").frame(width: 20)
+            Text(WorldClocks.city(id)).lineLimit(1)
+            Spacer()
+            Text(WorldClocks.difference(of: zone, from: .current, at: date))
+                .font(.caption).foregroundStyle(.secondary).fixedSize()
+            Text(date.formatted(time)).monospacedDigit().fixedSize()
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -281,7 +338,7 @@ private struct InUseRow: View {
             Text(detail).lineLimit(1).foregroundStyle(isOn ? .primary : .secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .help(isOn ? "\(name) in use: \(detail)" : detail)
+        .help("\(isOn ? "\(name) in use: \(detail)" : detail). Click to check your camera and microphone.")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isOn ? "\(name) in use: \(detail)" : detail)
     }
@@ -554,6 +611,7 @@ private struct SettingsMenu: View {
         Menu {
             Toggle("Show on Desktop", isOn: Binding(get: { model.showsPanel }, set: { model.showsPanel = $0 }))
             Button("Settings…") { model.onShowSettings() }
+            Button("Check Camera and Microphone…") { model.onShowCheck() }
             Button("Permissions and Tips…") { model.onShowWelcome() }
             Divider()
             Button("Quit Home Office") { NSApp.terminate(nil) }
@@ -640,6 +698,8 @@ private struct MediaButton: View {
 
 private struct OutputSection: View {
     let audio: AudioModel
+    let headphones: HeadphonesModel
+    let paired: [SystemModel.PairedAudio]
     @AppStorage("expanded.sound") private var isExpanded = true
 
     var body: some View {
@@ -649,18 +709,25 @@ private struct OutputSection: View {
             ForEach(audio.outputs.filter { isExpanded || $0.id == audio.defaultOutput }) { output in
                 VStack(alignment: .leading, spacing: 4) {
                     let isSelected = output.id == audio.defaultOutput
-                    Button { audio.select(output: output.id) } label: {
-                        HStack {
-                            Image(systemName: output.symbol).frame(width: 20)
-                            Text(output.name).lineLimit(1)
-                            Spacer()
-                            if isSelected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                    HStack {
+                        Button { audio.select(output: output.id) } label: {
+                            HStack {
+                                Image(systemName: output.symbol).frame(width: 20)
+                                Text(output.name).lineLimit(1)
+                                Spacer()
+                                if isSelected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                            }
+                            .contentShape(.rect)
                         }
-                        .contentShape(.rect)
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .help("Play sound on \(output.name)")
+                        if let address = output.bluetoothAddress {
+                            Button("Disconnect") { Task { await headphones.disconnect(address, name: output.name) } }
+                                .controlSize(.small)
+                                .accessibilityLabel("Disconnect \(output.name)")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    .help("Play sound on \(output.name)")
 
                     let isBlocked = output.control == .software && audio.permission != .granted
                     if !isBlocked {
@@ -673,11 +740,58 @@ private struct OutputSection: View {
                     }
                 }
             }
+            ForEach(isExpanded ? disconnected : []) { device in
+                HStack {
+                    Image(systemName: "headphones").frame(width: 20)
+                    Text(device.name).lineLimit(1)
+                    Spacer()
+                    if headphones.connecting == device.address {
+                        ProgressView().controlSize(.small).accessibilityLabel("Connecting \(device.name)")
+                    } else {
+                        Button("Connect") { Task { await headphones.connect(device.address, name: device.name) } }
+                            .controlSize(.small)
+                            .disabled(headphones.connecting != nil)
+                            .accessibilityLabel("Connect \(device.name)")
+                    }
+                }
+                .foregroundStyle(.secondary)
+            }
             if audio.permission != .granted { PermissionPrompt(audio: audio) }
-            if let error = audio.error {
-                Text(error).font(.caption).foregroundStyle(.red)
+            if let problem = audio.error ?? headphones.problem {
+                Text(problem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    /// The list of paired devices is a few seconds behind that of outputs.
+    private var disconnected: [SystemModel.PairedAudio] {
+        paired.filter { device in !audio.outputs.contains { $0.bluetoothAddress == device.address } }
+    }
+}
+
+/// Where an app plays: on the selected output, or always on one of its own.
+private struct AppOutputMenu: View {
+    let audio: AudioModel
+    let app: AudioModel.AppVolume
+
+    var body: some View {
+        let name = audio.outputs.first { $0.uid == app.output }?.name
+        Menu {
+            Picker("Play \(app.app.name) on", selection: Binding(
+                get: { app.output }, set: { audio.setAppOutput($0, for: app.id) })) {
+                Text("Selected Output").tag(String?.none)
+                ForEach(audio.outputs) { Text($0.name).tag(String?.some($0.uid)) }
+                if let output = app.output, name == nil { Text("Not connected").tag(String?.some(output)) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Text(app.output == nil ? "Selected output" : name ?? "Not connected").font(.caption)
+        }
+        .menuStyle(.borderlessButton)
+        .controlSize(.small)
+        .fixedSize()
+        .help("Choose where \(app.app.name) plays")
+        .accessibilityLabel("Output of \(app.app.name)")
     }
 }
 
@@ -719,6 +833,8 @@ private struct AppsSection: View {
                             Image(nsImage: app.app.icon ?? NSImage()).resizable().frame(width: 20, height: 20)
                                 .accessibilityHidden(true)
                             Text(app.app.name).lineLimit(1)
+                            Spacer()
+                            AppOutputMenu(audio: audio, app: app)
                         }
                         LevelRow(
                             label: "\(app.app.name) volume", level: Double(app.volume),
@@ -766,8 +882,9 @@ private struct InputSection: View {
 }
 
 private struct DisplaySection: View {
-    let displays: DisplayModel
+    let model: AppModel
     @AppStorage("expanded.brightness") private var isExpanded = true
+    private var displays: DisplayModel { model.displays }
 
     var body: some View {
         if !displays.screens.isEmpty {
@@ -775,7 +892,22 @@ private struct DisplaySection: View {
                 SectionHeader(title: "Brightness", isExpanded: $isExpanded)
                 ForEach(isExpanded ? displays.screens : []) { screen in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(screen.name)
+                        HStack {
+                            Text(screen.name).lineLimit(1)
+                            Spacer()
+                            if let inputs = displays.inputs[screen.id] {
+                                Menu {
+                                    ForEach(inputs) { input in
+                                        Button(input.name) { Task { await model.switchInput(of: screen, to: input) } }
+                                    }
+                                } label: {
+                                    Text("Input").font(.caption)
+                                }
+                                .menuStyle(.borderlessButton).controlSize(.small).fixedSize()
+                                .help("Switch \(screen.name) to another input")
+                                .accessibilityLabel("Input of \(screen.name)")
+                            }
+                        }
                         LevelRow(
                             label: "\(screen.name) brightness", level: screen.brightness, symbol: "sun.max.fill", muted: nil,
                             setLevel: { displays.setBrightness($0, for: screen.id) }, setMuted: { _ in })

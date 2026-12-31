@@ -23,6 +23,9 @@ final class AppModel {
     let vpn = VPNModel()
     let appearance = AppearanceModel()
     let layout = WidgetLayout()
+    let updates = UpdateModel()
+    let clocks = WorldClocks()
+    let headphones = HeadphonesModel()
     let mediaKeys: MediaKeys
     let muteShortcut: GlobalShortcut
     let widgetShortcut: GlobalShortcut
@@ -30,6 +33,7 @@ final class AppModel {
     @ObservationIgnored var onPanelChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onShowSettings: () -> Void = {}
     @ObservationIgnored var onShowWelcome: () -> Void = {}
+    @ObservationIgnored var onShowCheck: () -> Void = {}
 
     var showsPanel = UserDefaults.standard.object(forKey: "showsPanel") as? Bool ?? true {
         didSet {
@@ -89,6 +93,7 @@ final class AppModel {
         focus.onEvent = { [weak self] in self?.focusChanged($0) }
         audio.onMicrophoneKept = { [hud] in hud.show("mic.fill", .message("Kept \($0)")) }
         audio.onOutputFollowed = { [hud] in hud.show("speaker.wave.2.fill", .message("Sound on \($0)")) }
+        headphones.onConnect = { [audio] in audio.select(bluetoothAddress: $0) }
         audio.onDevicesChange = { [weak self] in
             Task {
                 // Headphones report their battery shortly after connecting.
@@ -109,6 +114,7 @@ final class AppModel {
             await backup.refresh()
             await displays.rescan()
             evening.update()
+            await updates.checkIfDue()
         }
         Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             Task {
@@ -116,6 +122,7 @@ final class AppModel {
                 await self?.refreshBatteries()
                 await self?.health.checkDisk()
                 await self?.backup.refresh()
+                await self?.updates.checkIfDue()
             }
         }
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
@@ -144,7 +151,9 @@ final class AppModel {
             name: name,
             output: audio.outputs.first { $0.id == audio.defaultOutput }.map(Self.level),
             input: audio.inputs.first { $0.id == audio.defaultInput }.map(Self.level),
-            apps: audio.apps.map { DeskMode.Audio(uid: $0.id, volume: $0.volume, muted: $0.muted) },
+            apps: audio.apps.map {
+                DeskMode.Audio(uid: $0.id, volume: $0.volume, muted: $0.muted, output: $0.output ?? "")
+            },
             brightness: Dictionary(uniqueKeysWithValues: displays.screens.map { ($0.id, $0.brightness) }),
             keepsAwake: system.isAwake,
             isDark: appearance.isDark)
@@ -242,6 +251,33 @@ final class AppModel {
     }
 
     // MARK: Desk
+
+    /// Asks first, as the way back may only be the buttons of the monitor.
+    func switchInput(of screen: DisplayModel.Screen, to input: MonitorInput) async {
+        let question = NSAlert()
+        question.messageText = "Switch \(screen.name) to \(input.name)?"
+        question.informativeText = "It then shows whatever is connected there. If it stays dark, switch back with the monitor’s own buttons."
+        question.addButton(withTitle: "Switch")
+        question.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        guard question.runModal() == .alertFirstButtonReturn else { return }
+        if await !displays.setInput(input, for: screen.id) {
+            hud.show("exclamationmark.triangle.fill", .message("\(screen.name) didn’t respond"))
+        }
+    }
+
+    func copyMonitorReport() async {
+        await displays.rescan()
+        await displays.inspect()
+        let outputs = audio.outputs.filter { !$0.isBuiltIn && !$0.isVirtual && $0.bluetoothAddress == nil }
+        let report = MonitorReport.text(
+            monitors: displays.details,
+            outputs: outputs.map { .init(name: $0.name, setsVolumeItself: $0.control == .hardware) },
+            version: UpdateModel.current.description, system: MonitorReport.system, mac: MonitorReport.mac)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+        hud.show("doc.on.doc", .message("Report copied"))
+    }
 
     func lock() {
         if !DeskActions.lock() { hud.show("exclamationmark.triangle.fill", .message("Couldn’t lock the Mac")) }
@@ -352,7 +388,7 @@ final class AppModel {
 
     /// Devices that aren't connected are skipped.
     private func applySettings(_ mode: DeskMode) {
-        if let apps = mode.apps { audio.setApps(apps.map { ($0.uid, $0.volume, $0.muted) }) }
+        if let apps = mode.apps { audio.setApps(apps) }
         if let saved = mode.output, let output = audio.outputs.first(where: { $0.uid == saved.uid }) {
             // Level first, so switching never plays at the old volume.
             audio.setOutputVolume(saved.volume, for: output.id)

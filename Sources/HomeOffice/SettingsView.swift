@@ -7,18 +7,20 @@ struct SettingsView: View {
         TabView {
             Tab("General", systemImage: "gearshape") { GeneralSettings(model: model) }
             Tab("Sound", systemImage: "speaker.wave.2") { SoundSettings(audio: model.audio) }
+            Tab("Monitors", systemImage: "display") { MonitorSettings(model: model) }
             Tab("Widget", systemImage: "rectangle.stack") { WidgetSettings(model: model) }
             Tab("Modes", systemImage: "bolt") { ModeSettings(model: model) }
             Tab("Alerts", systemImage: "bell") { AlertSettings(model: model) }
             Tab("Evening", systemImage: "moon") { EveningSettings(evening: model.evening) }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 600)
+        .frame(width: 560, height: 600)
     }
 }
 
 private struct GeneralSettings: View {
     let model: AppModel
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Form {
@@ -26,6 +28,20 @@ private struct GeneralSettings: View {
                 Toggle("Show on desktop", isOn: Bindable(model).showsPanel)
                 Toggle("Open at login", isOn: Binding(
                     get: { model.system.opensAtLogin }, set: model.system.setOpensAtLogin))
+            }
+            Section("Updates") {
+                Toggle(isOn: Bindable(model.updates).isOn) {
+                    Text("Check for updates")
+                    Text("Asks GitHub once a day. Home Office makes no other network requests.")
+                }
+                LabeledContent {
+                    if model.updates.available != nil { Button("View…") { openURL(UpdateModel.page) } }
+                    Button("Check Now") { Task { await model.updates.check() } }
+                        .disabled(model.updates.state == .checking)
+                } label: {
+                    Text("Version \(UpdateModel.current.description)")
+                    if let status = updateStatus { Text(status) }
+                }
             }
             Section("Keyboard") {
                 Toggle("Volume keys control monitors", isOn: Bindable(model.mediaKeys).controlsVolume)
@@ -62,6 +78,16 @@ private struct GeneralSettings: View {
                     Text("Save them to a file, or replace them with those from one.")
                 }
             }
+        }
+    }
+
+    private var updateStatus: String? {
+        if let version = model.updates.available { return "Version \(version.description) is out." }
+        return switch model.updates.state {
+        case .idle: nil
+        case .checking: "Checking…"
+        case .checked: "This is the latest version."
+        case .failed: "Couldn’t reach GitHub. Try again later."
         }
     }
 
@@ -129,6 +155,101 @@ private struct SoundSettings: View {
     }
 }
 
+private struct MonitorSettings: View {
+    let model: AppModel
+    @State private var isCopying = false
+    @Environment(\.openURL) private var openURL
+    private var displays: DisplayModel { model.displays }
+
+    var body: some View {
+        Form {
+            if displays.isInspecting, displays.details.isEmpty {
+                LabeledContent("Asking the monitors what they support…") { ProgressView().controlSize(.small) }
+            } else if displays.details.isEmpty {
+                Text("No external monitor connected.").foregroundStyle(.secondary)
+            }
+            ForEach(displays.details) { monitor in
+                Section(monitor.name) {
+                    LabeledContent("Brightness") {
+                        Text(answers(monitor.brightness) ? "Changes the monitor" : "Dims the picture")
+                    }
+                    Toggle(isOn: Binding(
+                        get: { displays.inputs[monitor.id] != nil }, set: { displays.setOffersInputs($0, for: monitor) })) {
+                        Text("Show an input menu in the widget")
+                        Text(monitor.inputs.isEmpty
+                            ? "This monitor doesn’t say which inputs it has."
+                            : "Switches between \(monitor.inputs.map(\.name).formatted(.list(type: .and))), for example to use another computer.")
+                    }
+                    .disabled(monitor.inputs.isEmpty && displays.inputs[monitor.id] == nil)
+                }
+            }
+            Section {
+                LabeledContent {
+                    Button("Copy Report") {
+                        isCopying = true
+                        Task {
+                            await model.copyMonitorReport()
+                            isCopying = false
+                        }
+                    }
+                    .disabled(isCopying)
+                    Button("Open an Issue…") { openURL(MonitorReport.issues) }
+                } label: {
+                    Text("A monitor doesn’t work?")
+                    Text("Copy what your monitors respond to, then paste it in an issue on GitHub. It has no serial numbers.")
+                }
+            }
+        }
+        .task { await displays.inspect() }
+    }
+
+    private func answers(_ reading: DDCReading) -> Bool {
+        if case .value(_, let maximum) = reading { maximum > 0 } else { false }
+    }
+}
+
+private struct ClockSettings: View {
+    let clocks: WorldClocks
+    @State private var search = ""
+
+    var body: some View {
+        Section("World clocks") {
+            ForEach(clocks.zones, id: \.self) { zone in
+                HStack {
+                    Text(WorldClocks.city(zone))
+                    Text(WorldClocks.region(zone)).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    button("minus.circle", "Remove \(WorldClocks.city(zone))") { clocks.remove(zone) }
+                }
+            }
+            TextField("Add", text: $search, prompt: Text("City or time zone"))
+            let found = WorldClocks.search(search).filter { !clocks.zones.contains($0) }
+            ForEach(found.prefix(5), id: \.self) { zone in
+                HStack {
+                    Text(WorldClocks.city(zone))
+                    Text(WorldClocks.region(zone)).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    button("plus.circle", "Add \(WorldClocks.city(zone))") {
+                        clocks.add(zone)
+                        search = ""
+                    }
+                }
+            }
+            if found.isEmpty, !search.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text("Nothing found. Try the largest city nearby.").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func button(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).frame(width: 20, height: 20).contentShape(.rect).accessibilityLabel(label)
+        }
+        .buttonStyle(.plain)
+        .help(label)
+    }
+}
+
 private struct WidgetSettings: View {
     let model: AppModel
     private var layout: WidgetLayout { model.layout }
@@ -147,6 +268,7 @@ private struct WidgetSettings: View {
                     }
                 }
             }
+            ClockSettings(clocks: model.clocks)
             Section("Mac health") {
                 Toggle(isOn: Bindable(model.health).showsBusiest) {
                     Text("Show the busiest app")

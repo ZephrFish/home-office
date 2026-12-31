@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: DesktopPanel?
     private var settings: NSWindow?
     private var welcome: NSWindow?
+    private var check: (window: NSWindow, model: CallCheck)?
     /// Watch for clicks elsewhere and Escape while the panel is above other windows.
     private var raisedMonitors: [Any] = []
     private var rescan: Task<Void, Never>?
@@ -29,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onPanelChange = { [weak self] in self?.showPanel($0) }
         model.onShowSettings = { [weak self] in self?.showSettings() }
         model.onShowWelcome = { [weak self] in self?.showWelcome() }
+        model.onShowCheck = { [weak self] in self?.showCheck() }
         model.widgetShortcut.onPress = { [weak self] _ in self?.toggleRaised() }
         showPanel(model.showsPanel)
         model.start()
@@ -63,6 +65,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showWelcome() {
         let window = welcome ?? Self.window("Welcome", WelcomeView(model: model) { [weak self] in self?.welcome?.close() })
         welcome = window
+        show(window)
+    }
+
+    private func showCheck() {
+        if let check { return show(check.window) }
+        let check = CallCheck()
+        let window = Self.window("Camera and Microphone", CallCheckView(check: check, audio: model.audio))
+        window.delegate = self
+        self.check = (window, check)
         show(window)
     }
 
@@ -124,6 +135,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         raisedMonitors = []
         panel?.isRaised = false
         if model.showsPanel { panel?.orderFront(nil) } else { panel?.orderOut(nil) }
+    }
+}
+
+extension AppDelegate: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        guard let check, notification.object as? NSWindow === check.window else { return }
+        check.model.stop()
+        self.check = nil
     }
 }
 

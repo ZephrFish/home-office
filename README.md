@@ -3,7 +3,7 @@
 A Mac desktop widget for sound, screens and desk settings. It also controls the volume of monitors that macOS can't.
 
 <p align="center">
-  <img src="docs/widget.png" width="290" align="top" alt="The widget with all sections open: modes, next meeting, focus timer, music, sound, apps, microphone, brightness, batteries and Mac health">
+  <img src="docs/widget.png" width="290" align="top" alt="The widget with all sections open: modes, next meeting, world clocks, focus timer, music, sound, apps, microphone, brightness, batteries and Mac health">
   &nbsp;&nbsp;
   <img src="docs/widget-compact.png" width="290" align="top" alt="The same widget with its sections collapsed">
 </p>
@@ -13,8 +13,14 @@ A Mac desktop widget for sound, screens and desk settings. It also controls the 
 
 You need an Apple silicon Mac (M1 or later) with macOS 26 or later.
 
-1. Download the zip from the [latest release](https://github.com/ZephrFish/home-office/releases/latest) and open it.
-2. Move **Home Office** to your Applications folder and open it. macOS says it can't verify the app. Click **Done**.
+1. With [Homebrew](https://brew.sh), run:
+
+   ```sh
+   brew install zephrfish/tap/home-office
+   ```
+
+   Or download the zip from the [latest release](https://github.com/ZephrFish/home-office/releases/latest), open it and move **Home Office** to your Applications folder.
+2. Open **Home Office**. macOS says it can't verify the app. Click **Done**.
 3. Go to **System Settings › Privacy & Security**, scroll down and click **Open Anyway**.
 
 You only do this once. macOS asks because the app isn't registered with Apple, which costs a yearly fee. If you'd rather not trust a download, [build it yourself](#build-it-yourself).
@@ -29,9 +35,14 @@ The first time it opens, a short guide explains the permissions. All of them are
 |---|---|
 | **Modes** | Save all settings as a mode and switch back with one click. Modes can also start by themselves: when a call starts, a device connects, an app opens or at a set time |
 | **Sound** | Set the volume of each monitor, headphone and app. Can switch to your favorite output when devices come and go |
+| **Sound per app** | Choose where each app plays, such as calls on your headphones and music on a monitor |
+| **Headphones** | Connect and disconnect Bluetooth headphones and speakers |
 | **Microphone** | Pick one, set its level, mute it from any app, and keep it when headphones connect |
 | **Brightness** | Changes the monitor itself, or dims the picture if the monitor doesn't respond. Can dim in the evening |
+| **Monitor input** | Switch a monitor to another computer or console. Turn it on in Settings › Monitors |
 | **Meetings** | Shows the next one from the Calendar app, with a button to join Teams, Zoom, Meet or Webex |
+| **Camera check** | Click the microphone and camera line to see yourself and your microphone level before a call |
+| **World clocks** | The time in other cities. Add them in Settings › Widget |
 | **Focus timer** | 25 or 50 minutes of work, then a break |
 | **Media** | Controls for Spotify and Plex, while they are open |
 | **Shortcut buttons** | Run anything from the Shortcuts app |
@@ -75,7 +86,7 @@ The volume and brightness keys can control monitors too. Turn that on in Setting
 
 Open them from the gear menu. **Settings › General › Export** saves all modes and settings to a file, to keep or to use on another Mac.
 
-<img src="docs/settings.png" alt="The General, Sound and Modes pages of the settings">
+<img src="docs/settings.png" alt="The General, Sound and Monitors pages of the settings">
 
 ## Permissions and privacy
 
@@ -83,21 +94,25 @@ Without a permission, only the features next to it are missing.
 
 | Permission | Needed for |
 |---|---|
-| System audio recording | Volume of monitors and apps. Nothing is recorded or stored |
+| System audio recording | Volume of monitors and apps, and where apps play. Nothing is recorded or stored |
 | Accessibility | Volume and brightness keys on monitors, and arranging windows |
 | Calendars | Next meeting and its reminder |
 | Notifications | Alerts |
 | Automation | Spotify, dark mode and Viscosity |
+| Bluetooth | Connecting and disconnecting headphones |
+| Camera and Microphone | The camera check, only while its window is open. Nothing is recorded or stored |
 | Full Disk Access | Backup status only. This one is broad, so skip it if you don't need that |
 
-The app makes no network requests of its own and collects no data. Your settings stay on your Mac.
+The app collects no data, and your settings stay on your Mac. It makes one kind of network request, and only if you turn it on: **Settings › General › Check for updates** asks GitHub once a day for the latest version.
 
 ## Which monitors work
 
 - **Volume:** any monitor that shows up as a sound output.
 - **Brightness:** monitors that support DDC/CI, which most do. You may have to turn it on in the monitor's own menu, and some docks and adapters block it. For other monitors the widget dims the picture instead.
 
-So far it has been tested with one MacBook Air and two monitors. The Dell U2725QE takes brightness commands; the Dell U4323QE didn't answer them. Reports about others are welcome in the [issues](https://github.com/ZephrFish/home-office/issues).
+So far it has been tested with one MacBook Air and two monitors. The Dell U2725QE takes brightness commands; the Dell U4323QE didn't answer them.
+
+**Does yours work, or not?** Go to **Settings › Monitors**, click **Copy Report** and paste it in an [issue](https://github.com/ZephrFish/home-office/issues). It lists what your monitors respond to, without serial numbers.
 
 ## If something doesn't work
 
@@ -106,13 +121,16 @@ So far it has been tested with one MacBook Air and two monitors. The Dell U2725Q
 - **Do Not Disturb with a mode:** create two shortcuts with the action Set Focus, one on and one off, then choose them in Settings › Modes.
 - **A key does nothing:** another app may use it. Settings › General says so if it can tell.
 - **Something broke after a macOS update:** monitor brightness, Plex, locking and app volume rely on parts of macOS that Apple doesn't document. Please open an issue.
+- **A monitor stays dark after switching its input:** switch back with the monitor's own buttons.
 
-**Update:** download the new version and replace the old one. **Remove:** quit it from the gear menu and move it to the Trash. To also clear its settings and permissions:
+## Update or remove
 
-```sh
-defaults delete local.zephr.homeoffice
-tccutil reset All local.zephr.homeoffice
-```
+| | With Homebrew | Without |
+|---|---|---|
+| **Update** | `brew upgrade home-office` | Download the new version and replace the old one |
+| **Remove** | `brew uninstall --zap home-office` | Quit it from the gear menu, move it to the Trash, then run `defaults delete local.zephr.homeoffice` to clear its settings |
+
+To clear its permissions too, run `tccutil reset All local.zephr.homeoffice`.
 
 ## Build it yourself
 
@@ -130,9 +148,9 @@ If you change the code, run `./setup-signing.sh` once first. Otherwise macOS ask
 
 | | |
 |---|---|
-| Memory | 46 MB |
+| Memory | 45 MB |
 | Processor | About 1% of one core, while adjusting an app's volume |
-| Code | 5,500 lines of Swift, no dependencies |
+| Code | 6,600 lines of Swift, no dependencies |
 
 Measured on a MacBook Air with M5 and macOS 27.2.
 

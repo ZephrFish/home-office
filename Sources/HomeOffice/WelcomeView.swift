@@ -38,6 +38,7 @@ struct WelcomeView: View {
             Divider()
             Toggle("Open at login", isOn: Binding(
                 get: { model.system.opensAtLogin }, set: model.system.setOpensAtLogin))
+            Toggle("Check for updates once a day, by asking GitHub", isOn: Bindable(model.updates).isOn)
             Label {
                 Text("The widget sits on your desktop, behind your windows. Press **\(HotKeys.modifiers)W** to bring it to the front, or click the slider icon in the menu bar.")
                     .fixedSize(horizontal: false, vertical: true)

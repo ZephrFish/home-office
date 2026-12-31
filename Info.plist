@@ -13,15 +13,21 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Home Office uses this for its Spotify buttons and its dark mode switch.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Home Office uses this to connect and disconnect your headphones.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Home Office shows you the camera's picture before a call, only while that window is open. Nothing is recorded or stored.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Home Office shows how loud your microphone is before a call, only while that window is open. Nothing is recorded or stored.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Home Office shows your next meeting with a button to join it. It never changes your calendar.</string>
 	<key>NSAudioCaptureUsageDescription</key>

@@ -13,7 +13,8 @@ enum SettingsFile {
     private nonisolated static let format = "Home Office settings"
     /// What the app remembers about the moment rather than what someone chose.
     private nonisolated static let passing: Set<String> = [
-        "lowBatteries", "overdueBackups", "diskIsLow", "eveningDimmed", "mutedMicrophones",
+        "lowBatteries", "overdueBackups", "diskIsLow", "eveningDimmed", "mutedMicrophones", "latestVersion",
+        "skippedVersion", "lastUpdateCheck",
     ]
 
     nonisolated static func isSetting(_ key: String) -> Bool {

@@ -13,6 +13,29 @@ private func IOAVServiceReadI2C(
 private func IOAVServiceWriteI2C(
     _ service: CFTypeRef, _ chip: UInt32, _ address: UInt32, _ buffer: UnsafeMutableRawPointer, _ size: UInt32) -> IOReturn
 
+/// What a monitor says about one of its controls.
+enum DDCReading: Equatable, Sendable {
+    case value(current: Int, maximum: Int)
+    /// It doesn't have this control.
+    case unsupported
+    /// It answers, but with nothing in it.
+    case empty
+    case silent
+}
+
+struct MonitorDetails: Identifiable, Sendable {
+    let id: String
+    let name: String
+    /// Three letters.
+    let maker: String
+    let product: String
+    let year: Int
+    let brightness: DDCReading
+    let volume: DDCReading
+    let input: DDCReading
+    let inputs: [MonitorInput]
+}
+
 /// Talks DDC/CI to external monitors. Calls sleep between bus operations, so all run on one queue.
 private final class DDC: @unchecked Sendable {
     struct Monitor: Sendable {
@@ -21,9 +44,19 @@ private final class DDC: @unchecked Sendable {
         let brightness: Double?
     }
 
+    private struct Connection {
+        let service: CFTypeRef
+        let edid: [UInt8]
+        let name: String
+        /// Nil if it doesn't answer about its brightness.
+        let maximum: Int?
+    }
+
     private static let brightness: UInt8 = 0x10
+    private static let input: UInt8 = 0x60
+    private static let volume: UInt8 = 0x62
     private let queue = DispatchQueue(label: "ddc")
-    private var services: [String: (service: CFTypeRef, maximum: Int)] = [:]
+    private var connections: [String: Connection] = [:]
 
     func scan() async -> [Monitor] {
         await withCheckedContinuation { done in queue.async { done.resume(returning: self.scanNow()) } }
@@ -32,14 +65,47 @@ private final class DDC: @unchecked Sendable {
     func setBrightness(_ value: Double, id: String) async -> Bool {
         await withCheckedContinuation { done in
             queue.async {
-                guard let (service, maximum) = self.services[id] else { return done.resume(returning: false) }
-                done.resume(returning: self.write(service, Self.brightness, Int((value * Double(maximum)).rounded())))
+                guard let connection = self.connections[id], let maximum = connection.maximum else {
+                    return done.resume(returning: false)
+                }
+                done.resume(returning: self.write(
+                    connection.service, Self.brightness, Int((value * Double(maximum)).rounded())))
             }
         }
     }
 
+    func setInput(_ input: MonitorInput, id: String) async -> Bool {
+        await withCheckedContinuation { done in
+            queue.async {
+                guard let connection = self.connections[id] else { return done.resume(returning: false) }
+                done.resume(returning: self.write(connection.service, Self.input, Int(input.code)))
+            }
+        }
+    }
+
+    /// Asks the monitors of the last scan about more than their brightness, which takes a few seconds.
+    func inspect() async -> [MonitorDetails] {
+        await withCheckedContinuation { done in
+            queue.async {
+                done.resume(returning: self.connections.map(self.details).sorted { $0.name < $1.name })
+            }
+        }
+    }
+
+    private func details(_ id: String, _ connection: Connection) -> MonitorDetails {
+        let (service, edid) = (connection.service, connection.edid)
+        // Three letters of five bits each.
+        let maker = Int(edid[8]) << 8 | Int(edid[9])
+        let letters = [10, 5, 0].compactMap { UnicodeScalar(UInt32(maker >> $0 & 0x1F) + 0x40) }.map(Character.init)
+        return MonitorDetails(
+            id: id, name: connection.name, maker: String(letters),
+            product: String(format: "%02X%02X", edid[11], edid[10]), year: 1990 + Int(edid[17]),
+            brightness: reading(service, Self.brightness), volume: reading(service, Self.volume),
+            input: reading(service, Self.input), inputs: MonitorInput.list(in: capabilities(service)))
+    }
+
     private func scanNow() -> [Monitor] {
-        services = [:]
+        connections = [:]
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("DCPAVServiceProxy"), &iterator) == KERN_SUCCESS
         else { return [] }
@@ -57,11 +123,14 @@ private final class DDC: @unchecked Sendable {
             // Manufacturer, product and serial number.
             let id = edid[8..<16].map { String(format: "%02x", $0) }.joined()
             guard !monitors.contains(where: { $0.id == id }) else { continue }
-            let reading = read(service, Self.brightness)
-            if let reading { services[id] = (service, reading.maximum) }
+            let name = Self.name(edid) ?? "Display"
+            var level: (current: Int, maximum: Int)?
+            if case .value(let current, let maximum) = reading(service, Self.brightness), maximum > 0 {
+                level = (current, maximum)
+            }
+            connections[id] = Connection(service: service, edid: edid, name: name, maximum: level?.maximum)
             monitors.append(Monitor(
-                id: id, name: Self.name(edid) ?? "Display",
-                brightness: reading.map { Double($0.current) / Double($0.maximum) }))
+                id: id, name: name, brightness: level.map { Double($0.current) / Double($0.maximum) }))
         }
         return monitors.sorted { $0.name < $1.name }
     }
@@ -74,18 +143,42 @@ private final class DDC: @unchecked Sendable {
         return nil
     }
 
-    private func read(_ service: CFTypeRef, _ code: UInt8) -> (current: Int, maximum: Int)? {
+    private func reading(_ service: CFTypeRef, _ code: UInt8) -> DDCReading {
+        var problem = DDCReading.silent
         for _ in 0..<4 {
             var request: [UInt8] = [0x82, 0x01, code]
             guard send(service, &request) else { continue }
             var reply = [UInt8](repeating: 0, count: 11)
             let status = IOAVServiceReadI2C(service, 0x37, 0, &reply, UInt32(reply.count))
             usleep(20_000)
-            guard status == KERN_SUCCESS, reply[2] == 0x02, reply[3] == 0, reply[4] == code,
-                  reply[0..<10].reduce(0x50, ^) == reply[10] else { continue }
-            let maximum = Int(reply[6]) << 8 | Int(reply[7])
-            guard maximum > 0 else { return nil }
-            return (Int(reply[8]) << 8 | Int(reply[9]), maximum)
+            guard status == KERN_SUCCESS else { continue }
+            if reply[0] == 0x6E, reply[1] == 0x80 { problem = .empty }
+            guard reply[2] == 0x02, reply[4] == code, reply[0..<10].reduce(0x50, ^) == reply[10] else { continue }
+            guard reply[3] == 0 else { return .unsupported }
+            return .value(current: Int(reply[8]) << 8 | Int(reply[9]), maximum: Int(reply[6]) << 8 | Int(reply[7]))
+        }
+        return problem
+    }
+
+    /// The text in which a monitor lists its controls. It comes in pieces of up to 32 characters.
+    private func capabilities(_ service: CFTypeRef) -> String {
+        var text: [UInt8] = []
+        while text.count < 4096, let piece = capabilities(service, from: text.count), !piece.isEmpty { text += piece }
+        return String(decoding: text.prefix { $0 != 0 }, as: UTF8.self)
+    }
+
+    private func capabilities(_ service: CFTypeRef, from offset: Int) -> [UInt8]? {
+        for _ in 0..<4 {
+            var request: [UInt8] = [0x83, 0xF3, UInt8(offset >> 8), UInt8(offset & 0xFF)]
+            guard send(service, &request) else { continue }
+            var reply = [UInt8](repeating: 0, count: 38)
+            let status = IOAVServiceReadI2C(service, 0x37, 0, &reply, UInt32(reply.count))
+            usleep(20_000)
+            let end = 2 + Int(reply[1] & 0x7F)
+            guard status == KERN_SUCCESS, reply[2] == 0xE3, (5...37).contains(end),
+                  Int(reply[3]) << 8 | Int(reply[4]) == offset, reply[0..<end].reduce(0x50, ^) == reply[end]
+            else { continue }
+            return Array(reply[5..<end])
         }
         return nil
     }
@@ -168,6 +261,14 @@ final class DisplayModel {
 
     private(set) var screens: [Screen] = []
     private(set) var isScanning = false
+    /// Filled by `inspect`.
+    private(set) var details: [MonitorDetails] = []
+    private(set) var isInspecting = false
+    /// The inputs to offer in the widget, by monitor.
+    private(set) var inputs = (UserDefaults.standard.dictionary(forKey: "monitorInputs") as? [String: [Int]] ?? [:])
+        .mapValues { $0.compactMap(UInt8.init(exactly:)).map(MonitorInput.init) } {
+        didSet { UserDefaults.standard.set(inputs.mapValues { $0.map { Int($0.code) } }, forKey: "monitorInputs") }
+    }
 
     @ObservationIgnored private let ddc = DDC()
     @ObservationIgnored private let dimmer = Dimmer()
@@ -192,6 +293,19 @@ final class DisplayModel {
         dimmer.removeAll(except: Set(screens.filter(\.isDimmed).compactMap(\.display)))
         isScanning = false
     }
+
+    func inspect() async {
+        guard !isInspecting else { return }
+        isInspecting = true
+        details = await ddc.inspect()
+        isInspecting = false
+    }
+
+    func setOffersInputs(_ offers: Bool, for monitor: MonitorDetails) {
+        inputs[monitor.id] = offers ? monitor.inputs : nil
+    }
+
+    func setInput(_ input: MonitorInput, for id: String) async -> Bool { await ddc.setInput(input, id: id) }
 
     /// Dragging produces values faster than monitors accept them, so only the latest is sent.
     func setBrightness(_ value: Double, for id: String) {

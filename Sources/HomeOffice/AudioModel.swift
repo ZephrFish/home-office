@@ -16,6 +16,8 @@ final class AudioModel {
         let isBuiltIn: Bool
         /// Made by an app rather than a real device.
         let isVirtual: Bool
+        /// Nil unless connected with Bluetooth.
+        let bluetoothAddress: String?
         var volume: Float
         var muted: Bool
     }
@@ -24,6 +26,8 @@ final class AudioModel {
         let app: AudioApp
         var volume: Float
         var muted: Bool
+        /// The device it always plays on. Nil to follow the selected output.
+        var output: String?
 
         var id: String { app.id }
         var isAdjusted: Bool { muted || volume < 1 }
@@ -33,6 +37,9 @@ final class AudioModel {
     private struct EngineKey: Hashable {
         let device: String
         let app: String?
+        /// The selected output, for an app that is moved away from it. The format of what the app plays
+        /// depends on that one, so another needs a new engine.
+        var movedFrom: String?
     }
 
     private(set) var outputs: [Endpoint] = []
@@ -89,6 +96,8 @@ final class AudioModel {
 
     @ObservationIgnored private var heldInput: Hold?
     @ObservationIgnored private var heldOutput: Hold?
+    /// Headphones someone is connecting in order to hear something.
+    @ObservationIgnored private var expected: (address: String, until: Date)?
     @ObservationIgnored private var knownInputs: Set<String>?
     @ObservationIgnored private var knownOutputs: Set<String>?
     @ObservationIgnored private var lastOutput: String?
@@ -126,7 +135,14 @@ final class AudioModel {
     func select(output id: AudioObjectID) {
         // Choosing one on purpose wins over the ranking.
         heldOutput = nil
+        expected = nil
         HAL.set(HAL.system, HAL.address(kAudioHardwarePropertyDefaultOutputDevice), id)
+    }
+
+    /// Switches to headphones as soon as they appear, which can take a few seconds after connecting.
+    func select(bluetoothAddress address: String) {
+        expected = (address, Date().addingTimeInterval(20))
+        followRanking()
     }
 
     func select(input id: AudioObjectID) {
@@ -202,14 +218,29 @@ final class AudioModel {
         syncEngines()
     }
 
+    /// Nil to follow the selected output. While the device isn't connected, the app does so too.
+    func setAppOutput(_ output: String?, for id: String) {
+        guard let index = apps.firstIndex(where: { $0.id == id }) else { return }
+        apps[index].output = output
+        UserDefaults.standard.set(output, forKey: "app.output." + id)
+        syncEngines()
+    }
+
     /// Also takes effect for apps that aren't running, once they are.
-    func setApps(_ levels: [(id: String, volume: Float, muted: Bool)]) {
-        for level in levels {
-            UserDefaults.standard.set(level.volume, forKey: "app.volume." + level.id)
-            UserDefaults.standard.set(level.muted, forKey: "app.muted." + level.id)
-            guard let index = apps.firstIndex(where: { $0.id == level.id }) else { continue }
-            apps[index].volume = level.volume
-            apps[index].muted = level.muted
+    func setApps(_ saved: [DeskMode.Audio]) {
+        for app in saved {
+            let index = apps.firstIndex { $0.id == app.uid }
+            UserDefaults.standard.set(app.volume, forKey: "app.volume." + app.uid)
+            UserDefaults.standard.set(app.muted, forKey: "app.muted." + app.uid)
+            if let index {
+                apps[index].volume = app.volume
+                apps[index].muted = app.muted
+            }
+            if let saved = app.output {
+                let output = saved.isEmpty ? nil : saved
+                UserDefaults.standard.set(output, forKey: "app.output." + app.uid)
+                if let index { apps[index].output = output }
+            }
         }
         processesChanged()
     }
@@ -255,8 +286,12 @@ final class AudioModel {
     private func followRanking() {
         rankOutputs()
         let connected = Set(outputs.filter { !$0.isVirtual }.map(\.uid))
-        if followsRanking, let knownOutputs, connected != knownOutputs,
-           let target = ranking.target(before: knownOutputs, now: connected, current: lastOutput) {
+        if let expected, Date() < expected.until,
+           let output = outputs.first(where: { $0.bluetoothAddress == expected.address }) {
+            self.expected = nil
+            heldOutput = Hold(uid: output.uid)
+        } else if followsRanking, let knownOutputs, connected != knownOutputs,
+                  let target = ranking.target(before: knownOutputs, now: connected, current: lastOutput) {
             heldOutput = Hold(uid: target)
         }
         knownOutputs = connected
@@ -309,7 +344,9 @@ final class AudioModel {
             symbol: Self.symbol(transport, isOutput: isOutput), control: control,
             canMute: control == .software || HAL.isSettable(id, mute),
             isBuiltIn: transport == kAudioDeviceTransportTypeBuiltIn,
-            isVirtual: transport == kAudioDeviceTransportTypeVirtual, volume: volume, muted: muted)
+            isVirtual: transport == kAudioDeviceTransportTypeVirtual,
+            bluetoothAddress: transport == kAudioDeviceTransportTypeBluetooth ? HeadphonesModel.address(uid) : nil,
+            volume: volume, muted: muted)
     }
 
     private static func volumeElements(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope) -> [UInt32] {
@@ -400,7 +437,9 @@ final class AudioModel {
         var failure: String?
         var needs: [EngineKey: Need] = [:]
         if permission == .granted {
-            for output in outputs { needs.merge(self.needs(output)) { first, _ in first } }
+            needs = movedNeeds()
+            let moved = needs.values.reduce(into: Set<AudioObjectID>()) { $0.formUnion($1.source.processes) }
+            for output in outputs { needs.merge(self.needs(output, without: moved)) { first, _ in first } }
         }
         // Apps first, then the rest, then removals: when an app moves between engines it is
         // briefly handled twice rather than heard at full volume.
@@ -423,19 +462,39 @@ final class AudioModel {
         if error != failure { error = failure }
     }
 
-    private func needs(_ output: Endpoint) -> [EngineKey: Need] {
-        // Squared levels are closer to perceived loudness than linear ones.
-        let outputGain = output.control != .software ? 1 : output.muted ? 0 : output.volume * output.volume
+    // Squared levels are closer to perceived loudness than linear ones.
+    private static func gain(_ output: Endpoint) -> Float {
+        output.control != .software ? 1 : output.muted ? 0 : output.volume * output.volume
+    }
+
+    private static func gain(_ app: AppVolume) -> Float { app.muted ? 0 : app.volume * app.volume }
+
+    /// For the apps that play on a device of their own, if it's connected.
+    private func movedNeeds() -> [EngineKey: Need] {
+        let selected = outputs.first { $0.id == defaultOutput }?.uid ?? ""
         var needs: [EngineKey: Need] = [:]
-        var separate: Set<AudioObjectID> = []
-        for app in apps where app.isAdjusted {
+        for app in apps {
             let own = processes.filter { $0.app?.id == app.id }
+            guard let target = outputs.first(where: { $0.uid == app.output }), !own.isEmpty else { continue }
+            needs[EngineKey(device: target.uid, app: app.id, movedFrom: selected)] = Need(
+                source: .moved(Set(own.map(\.id))), gain: Self.gain(app) * Self.gain(target),
+                isPlaying: own.contains { !$0.devices.isEmpty })
+        }
+        return needs
+    }
+
+    private func needs(_ output: Endpoint, without moved: Set<AudioObjectID>) -> [EngineKey: Need] {
+        let outputGain = Self.gain(output)
+        var needs: [EngineKey: Need] = [:]
+        var separate = moved
+        for app in apps where app.isAdjusted {
+            let own = processes.filter { $0.app?.id == app.id && !moved.contains($0.id) }
             let isPlaying = own.contains { $0.devices.contains(output.id) }
             guard !own.isEmpty, isPlaying || output.id == defaultOutput else { continue }
             let ids = Set(own.map(\.id))
             separate.formUnion(ids)
             needs[EngineKey(device: output.uid, app: app.id)] = Need(
-                source: .only(ids), gain: app.muted ? 0 : app.volume * app.volume * outputGain, isPlaying: isPlaying)
+                source: .only(ids), gain: Self.gain(app) * outputGain, isPlaying: isPlaying)
         }
         if outputGain < 1 {
             needs[EngineKey(device: output.uid, app: nil)] = Need(
@@ -457,9 +516,10 @@ final class AudioModel {
         let listed = running.values.map { app in
             AppVolume(
                 app: app, volume: defaults.object(forKey: "app.volume." + app.id) as? Float ?? 1,
-                muted: defaults.bool(forKey: "app.muted." + app.id))
+                muted: defaults.bool(forKey: "app.muted." + app.id),
+                output: defaults.string(forKey: "app.output." + app.id))
         }
-        .filter { $0.isAdjusted || heardApps.contains($0.id) }
+        .filter { $0.isAdjusted || $0.output != nil || heardApps.contains($0.id) }
         .sorted { $0.app.name.localizedStandardCompare($1.app.name) == .orderedAscending }
         if listed.map(\.id) != apps.map(\.id) { apps = listed }
 
