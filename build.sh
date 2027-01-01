@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds "build/Home Office.app". Needs full Xcode: the Command Line Tools lack the SwiftUI macros.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd -P "$(dirname "$0")"  # the actions below need the real path
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
 # Without the folder this was built in, so that a shared copy doesn't tell where that was.
