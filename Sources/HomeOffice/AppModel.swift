@@ -25,6 +25,7 @@ final class AppModel {
     let layout = WidgetLayout()
     let updates = UpdateModel()
     let clocks = WorldClocks()
+    let desktopClock = DesktopClock()
     let headphones = HeadphonesModel()
     let mediaKeys: MediaKeys
     let muteShortcut: GlobalShortcut
@@ -52,6 +53,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(try? JSONEncoder().encode(modes), forKey: "modes")
             if modes.map(\.key) != oldValue.map(\.key) || modes.map(\.name) != oldValue.map(\.name) { updateKeys() }
+            if modes.map(\.name) != oldValue.map(\.name) { HomeOfficeShortcuts.updateAppShortcutParameters() }
         }
     }
 
@@ -87,7 +89,7 @@ final class AppModel {
         windowShortcuts = GlobalShortcut(
             setting: "windowShortcuts", keyCodes: [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow],
             hotKeys: hotKeys)
-        muteShortcut.onPress = { [weak self] _ in self?.toggleMute() }
+        muteShortcut.onPress = { [weak self] _ in Task { await self?.setMicrophoneMuted(nil) } }
         windowShortcuts.onPress = { [weak self] in self?.moveWindow($0) }
         calendar.onRefresh = { [meetingReminder] in meetingReminder.check($0, at: $1) }
         focus.onEvent = { [weak self] in self?.focusChanged($0) }
@@ -109,6 +111,7 @@ final class AppModel {
         widgetShortcut.update()
         windowShortcuts.update()
         updateKeys()
+        HomeOfficeShortcuts.updateAppShortcutParameters()
         Task {
             await notifier.start()
             await backup.refresh()
@@ -160,7 +163,7 @@ final class AppModel {
     }
 
     private static func level(_ endpoint: AudioModel.Endpoint) -> DeskMode.Audio {
-        DeskMode.Audio(uid: endpoint.uid, volume: endpoint.volume, muted: endpoint.muted)
+        DeskMode.Audio(uid: endpoint.uid, volume: endpoint.volume, muted: endpoint.muted, tone: endpoint.tone)
     }
 
     /// Saves the current settings. A mode of the same name is replaced but keeps its triggers,
@@ -207,11 +210,7 @@ final class AppModel {
                 hotKeys.remove(keyCode)
                 continue
             }
-            let isSet = hotKeys.set(keyCode) { [weak self, name = mode.name] in
-                guard let self, let mode = self.modes.first(where: { $0.name == name }) else { return }
-                self.apply(mode)
-                self.hud.show("bolt.fill", .message("Switched to \(name)"))
-            }
+            let isSet = hotKeys.set(keyCode) { [weak self, name = mode.name] in self?.switchToMode(named: name) }
             if !isSet { takenKeys.insert(index + 1) }
         }
     }
@@ -236,6 +235,12 @@ final class AppModel {
         }
         guard let index = modes.firstIndex(where: { $0.name == name }) else { return }
         modes[index].windows = windows
+    }
+
+    func switchToMode(named name: String) {
+        guard let mode = modes.first(where: { $0.name == name }) else { return }
+        apply(mode)
+        hud.show("bolt.fill", .message("Switched to \(name)"))
     }
 
     func apply(_ mode: DeskMode) {
@@ -309,22 +314,40 @@ final class AppModel {
         }
     }
 
-    private func toggleMute() {
-        guard !audio.inputs.isEmpty else { return hud.show("mic.slash", .message("No microphone connected")) }
-        let mute = !audio.isMicrophoneMuted
-        audio.setMicrophonesMuted(mute)
-        Task {
-            // Report what the devices say afterwards, not what was asked for.
-            try? await Task.sleep(for: .milliseconds(150))
-            let live = audio.liveMicrophones()
-            if !mute {
-                hud.show("mic.fill", .message("Microphone on"))
-            } else if live.isEmpty {
-                hud.show("mic.slash.fill", .message("Microphone muted"))
-            } else {
-                hud.show("exclamationmark.triangle.fill", .message("Still on: \(live.joined(separator: ", "))"))
-            }
+    /// Nil to toggle. Also returns the names of microphones that didn't mute.
+    @discardableResult
+    func setMicrophoneMuted(_ muted: Bool?) async -> (isMuted: Bool, stillOn: [String]) {
+        guard !audio.inputs.isEmpty else {
+            hud.show("mic.slash", .message("No microphone connected"))
+            return (false, [])
         }
+        let mute = muted ?? !audio.isMicrophoneMuted
+        audio.setMicrophonesMuted(mute)
+        // Report what the devices say afterwards, not what was asked for.
+        try? await Task.sleep(for: .milliseconds(150))
+        let live = mute ? audio.liveMicrophones() : []
+        if !mute {
+            hud.show("mic.fill", .message("Microphone on"))
+        } else if live.isEmpty {
+            hud.show("mic.slash.fill", .message("Microphone muted"))
+        } else {
+            hud.show("exclamationmark.triangle.fill", .message("Still on: \(live.joined(separator: ", "))"))
+        }
+        return (mute, live)
+    }
+
+    /// Returns false if it isn't connected.
+    func selectOutput(_ uid: String) -> Bool {
+        guard let output = audio.outputs.first(where: { $0.uid == uid }) else { return false }
+        audio.select(output: output.id)
+        hud.show("speaker.wave.2.fill", .message("Sound on \(output.name)"))
+        return true
+    }
+
+    /// They are found shortly after launch, or right away with this.
+    func findMonitors() async {
+        while displays.isScanning { try? await Task.sleep(for: .milliseconds(50)) }
+        if displays.screens.isEmpty { await displays.rescan() }
     }
 
     private func moveWindow(_ keyCode: Int) {
@@ -393,6 +416,7 @@ final class AppModel {
             // Level first, so switching never plays at the old volume.
             audio.setOutputVolume(saved.volume, for: output.id)
             audio.setOutputMuted(saved.muted, for: output.id)
+            if let tone = saved.tone { audio.setTone(tone, for: output.id) }
             audio.select(output: output.id)
         }
         if let saved = mode.input, let input = audio.inputs.first(where: { $0.uid == saved.uid }) {

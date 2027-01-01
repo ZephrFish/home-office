@@ -20,6 +20,8 @@ final class AudioModel {
         let bluetoothAddress: String?
         var volume: Float
         var muted: Bool
+        /// Only outputs have one.
+        var tone: Tone
     }
 
     struct AppVolume: Identifiable {
@@ -161,6 +163,13 @@ final class AudioModel {
         guard let index = outputs.firstIndex(where: { $0.id == id }) else { return }
         outputs[index].muted = muted
         apply(outputs[index], scope: kAudioObjectPropertyScopeOutput)
+    }
+
+    func setTone(_ tone: Tone, for id: AudioObjectID) {
+        guard let index = outputs.firstIndex(where: { $0.id == id }) else { return }
+        outputs[index].tone = tone
+        UserDefaults.standard.set(tone.isFlat ? nil : try? JSONEncoder().encode(tone), forKey: "tone." + outputs[index].uid)
+        syncEngines()
     }
 
     func setInputVolume(_ volume: Float, for id: AudioObjectID) {
@@ -346,7 +355,11 @@ final class AudioModel {
             isBuiltIn: transport == kAudioDeviceTransportTypeBuiltIn,
             isVirtual: transport == kAudioDeviceTransportTypeVirtual,
             bluetoothAddress: transport == kAudioDeviceTransportTypeBluetooth ? HeadphonesModel.address(uid) : nil,
-            volume: volume, muted: muted)
+            volume: volume, muted: muted, tone: isOutput ? Self.tone(uid) : Tone())
+    }
+
+    private static func tone(_ uid: String) -> Tone {
+        UserDefaults.standard.data(forKey: "tone." + uid).flatMap { try? JSONDecoder().decode(Tone.self, from: $0) } ?? Tone()
     }
 
     private static func volumeElements(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope) -> [UInt32] {
@@ -428,11 +441,11 @@ final class AudioModel {
 
     private struct Need {
         let source: GainEngine.Source
-        let gain: Float
+        let target: ToneRenderer.Target
         let isPlaying: Bool
     }
 
-    /// Engines exist only for what needs attenuating, and run only while it plays.
+    /// Engines exist only for what needs changing, and run only while it plays.
     private func syncEngines() {
         var failure: String?
         var needs: [EngineKey: Need] = [:]
@@ -445,11 +458,11 @@ final class AudioModel {
         // briefly handled twice rather than heard at full volume.
         for (key, need) in needs.sorted(by: { $0.key.app != nil && $1.key.app == nil }) {
             do {
-                let engine = try engines[key] ?? GainEngine(deviceUID: key.device, source: need.source, gain: need.gain)
+                let engine = try engines[key] ?? GainEngine(deviceUID: key.device, source: need.source, target: need.target)
                 engines[key] = engine
                 try engine.setSource(need.source)
-                engine.setGain(need.gain)
-                try engine.setRunning(need.isPlaying && need.gain > 0)
+                engine.setTarget(need.target)
+                try engine.setRunning(need.isPlaying && need.target.gain > 0)
             } catch {
                 // Dropping the engine returns to full volume instead of leaving silence.
                 engines[key] = nil
@@ -469,6 +482,10 @@ final class AudioModel {
 
     private static func gain(_ app: AppVolume) -> Float { app.muted ? 0 : app.volume * app.volume }
 
+    private static func target(_ app: AppVolume?, on output: Endpoint) -> ToneRenderer.Target {
+        ToneRenderer.Target(gain: (app.map(gain) ?? 1) * gain(output) * output.tone.headroom, tone: output.tone)
+    }
+
     /// For the apps that play on a device of their own, if it's connected.
     private func movedNeeds() -> [EngineKey: Need] {
         let selected = outputs.first { $0.id == defaultOutput }?.uid ?? ""
@@ -477,14 +494,13 @@ final class AudioModel {
             let own = processes.filter { $0.app?.id == app.id }
             guard let target = outputs.first(where: { $0.uid == app.output }), !own.isEmpty else { continue }
             needs[EngineKey(device: target.uid, app: app.id, movedFrom: selected)] = Need(
-                source: .moved(Set(own.map(\.id))), gain: Self.gain(app) * Self.gain(target),
+                source: .moved(Set(own.map(\.id))), target: Self.target(app, on: target),
                 isPlaying: own.contains { !$0.devices.isEmpty })
         }
         return needs
     }
 
     private func needs(_ output: Endpoint, without moved: Set<AudioObjectID>) -> [EngineKey: Need] {
-        let outputGain = Self.gain(output)
         var needs: [EngineKey: Need] = [:]
         var separate = moved
         for app in apps where app.isAdjusted {
@@ -494,11 +510,11 @@ final class AudioModel {
             let ids = Set(own.map(\.id))
             separate.formUnion(ids)
             needs[EngineKey(device: output.uid, app: app.id)] = Need(
-                source: .only(ids), gain: Self.gain(app) * outputGain, isPlaying: isPlaying)
+                source: .only(ids), target: Self.target(app, on: output), isPlaying: isPlaying)
         }
-        if outputGain < 1 {
+        if Self.gain(output) < 1 || !output.tone.isFlat {
             needs[EngineKey(device: output.uid, app: nil)] = Need(
-                source: .allExcept(separate), gain: outputGain,
+                source: .allExcept(separate), target: Self.target(nil, on: output),
                 isPlaying: processes.contains { $0.devices.contains(output.id) && !separate.contains($0.id) })
         }
         return needs

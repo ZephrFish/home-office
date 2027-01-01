@@ -53,17 +53,28 @@ private struct UpdateRow: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        HStack {
-            Image(systemName: "arrow.down.circle.fill").frame(width: 20).foregroundStyle(.tint)
-            Text("Version \(version.description) is out").lineLimit(1)
-            Spacer()
-            Button("View") { openURL(UpdateModel.page) }.controlSize(.small)
-                .help("Open the download page. With Homebrew, run: brew upgrade home-office")
-            Button { updates.skip() } label: {
-                Image(systemName: "xmark").font(.caption).frame(width: 16, height: 16).contentShape(.rect)
-                    .accessibilityLabel("Skip this version")
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Image(systemName: "arrow.down.circle.fill").frame(width: 20).foregroundStyle(.tint)
+                Text(updates.isInstalling ? "Updating to \(version.description)…" : "Version \(version.description) is out")
+                    .lineLimit(1)
+                Spacer()
+                if updates.isInstalling {
+                    ProgressView().controlSize(.small).accessibilityLabel("Updating")
+                } else {
+                    Button("Update") { Task { await updates.install() } }.controlSize(.small)
+                        .help("Download and install it. Home Office restarts by itself.")
+                    Button { updates.skip() } label: {
+                        Image(systemName: "xmark").font(.caption).frame(width: 16, height: 16).contentShape(.rect)
+                            .accessibilityLabel("Skip this version")
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Skip this version")
+                }
             }
-            .buttonStyle(.plain).foregroundStyle(.secondary).help("Skip this version")
+            if let problem = updates.problem {
+                Text(problem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Button("Open Download Page") { openURL(UpdateModel.page) }.controlSize(.small)
+            }
         }
     }
 }
@@ -609,7 +620,8 @@ private struct SettingsMenu: View {
 
     var body: some View {
         Menu {
-            Toggle("Show on Desktop", isOn: Binding(get: { model.showsPanel }, set: { model.showsPanel = $0 }))
+            Toggle("Show on Desktop", isOn: Bindable(model).showsPanel)
+            Toggle("Clock on Desktop", isOn: Bindable(model.desktopClock).isOn)
             Button("Settings…") { model.onShowSettings() }
             Button("Check Camera and Microphone…") { model.onShowCheck() }
             Button("Permissions and Tips…") { model.onShowWelcome() }
@@ -701,6 +713,8 @@ private struct OutputSection: View {
     let headphones: HeadphonesModel
     let paired: [SystemModel.PairedAudio]
     @AppStorage("expanded.sound") private var isExpanded = true
+    /// The output whose balance and equalizer are shown.
+    @State private var tuning: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -722,6 +736,15 @@ private struct OutputSection: View {
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .help("Play sound on \(output.name)")
+                        if audio.permission == .granted {
+                            Button { tuning = tuning == output.uid ? nil : output.uid } label: {
+                                Image(systemName: "slider.vertical.3").frame(width: 20, height: 20).contentShape(.rect)
+                                    .foregroundStyle(output.tone.isFlat ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                                    .accessibilityLabel("Balance and equalizer of \(output.name)")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Balance and equalizer")
+                        }
                         if let address = output.bluetoothAddress {
                             Button("Disconnect") { Task { await headphones.disconnect(address, name: output.name) } }
                                 .controlSize(.small)
@@ -737,6 +760,10 @@ private struct OutputSection: View {
                             muted: output.canMute ? output.muted : nil,
                             setLevel: { audio.setOutputVolume(Float($0), for: output.id) },
                             setMuted: { audio.setOutputMuted($0, for: output.id) })
+                    }
+                    if tuning == output.uid, !isBlocked {
+                        ToneEditor(output: output.name, tone: Binding(
+                            get: { output.tone }, set: { audio.setTone($0, for: output.id) }))
                     }
                 }
             }
@@ -766,6 +793,54 @@ private struct OutputSection: View {
     /// The list of paired devices is a few seconds behind that of outputs.
     private var disconnected: [SystemModel.PairedAudio] {
         paired.filter { device in !audio.outputs.contains { $0.bluetoothAddress == device.address } }
+    }
+}
+
+private struct ToneEditor: View {
+    let output: String
+    @Binding var tone: Tone
+
+    var body: some View {
+        VStack(spacing: 4) {
+            row("Balance", \.balance, limit: 1, step: 0.05, value: balance)
+            row("Bass", \.bass, limit: Tone.limit, step: 1, value: decibels(tone.bass))
+            row("Middle", \.middle, limit: Tone.limit, step: 1, value: decibels(tone.middle))
+            row("Treble", \.treble, limit: Tone.limit, step: 1, value: decibels(tone.treble))
+            HStack {
+                Text("Boosting one lowers the others, so nothing distorts.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Reset") { tone = Tone() }.controlSize(.small).disabled(tone.isFlat)
+            }
+        }
+        .padding(.leading, 28)
+        .padding(.vertical, 4)
+    }
+
+    private var balance: String {
+        let share = abs(tone.balance).formatted(.percent.precision(.fractionLength(0)))
+        return tone.balance == 0 ? "Center" : "\(tone.balance < 0 ? "L" : "R") \(share)"
+    }
+
+    private func decibels(_ value: Float) -> String {
+        "\(value.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)))) dB"
+    }
+
+    /// Rounded here, as a slider with steps draws a mark for each.
+    private func row(
+        _ title: String, _ path: WritableKeyPath<Tone, Float>, limit: Float, step: Float, value: String
+    ) -> some View {
+        HStack {
+            Text(title).font(.caption).frame(width: 48, alignment: .leading).accessibilityHidden(true)
+            Slider(
+                value: Binding(get: { tone[keyPath: path] }, set: { tone[keyPath: path] = ($0 / step).rounded() * step }),
+                in: -limit...limit
+            ) { Text("\(title) of \(output)") }
+                .labelsHidden()
+                .controlSize(.small)
+                .accessibilityValue(value)
+            Text(value).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 
 @main
@@ -19,6 +20,7 @@ struct HomeOfficeApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var panel: DesktopPanel?
+    private var clock: DesktopPanel?
     private var settings: NSWindow?
     private var welcome: NSWindow?
     private var check: (window: NSWindow, model: CallCheck)?
@@ -26,13 +28,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var raisedMonitors: [Any] = []
     private var rescan: Task<Void, Never>?
 
+    override init() {
+        super.init()
+        // Early, as an action can be what launches the app.
+        AppDependencyManager.shared.add(dependency: self.model)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.onPanelChange = { [weak self] in self?.showPanel($0) }
         model.onShowSettings = { [weak self] in self?.showSettings() }
         model.onShowWelcome = { [weak self] in self?.showWelcome() }
         model.onShowCheck = { [weak self] in self?.showCheck() }
         model.widgetShortcut.onPress = { [weak self] _ in self?.toggleRaised() }
+        model.desktopClock.onChange = { [weak self] in self?.showClock($0) }
         showPanel(model.showsPanel)
+        showClock(model.desktopClock.isOn)
         model.start()
         if !UserDefaults.standard.bool(forKey: "welcomed") {
             UserDefaults.standard.set(true, forKey: "welcomed")
@@ -49,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Monitors need a moment after connecting or waking before they answer.
     @objc private func screensChanged() {
         panel?.keepOnScreen()
+        clock?.keepOnScreen()
         rescan?.cancel()
         rescan = Task { [model] in
             try? await Task.sleep(for: .seconds(3))
@@ -105,9 +116,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makePanel() -> DesktopPanel {
-        let panel = panel ?? DesktopPanel(ControlsView(model: model))
+        let panel = panel ?? DesktopPanel(ControlsView(model: model), name: "DesktopPanel", corner: .right)
         self.panel = panel
         return panel
+    }
+
+    private func showClock(_ show: Bool) {
+        guard show else {
+            clock?.close()
+            clock = nil  // so that it doesn't keep ticking
+            return
+        }
+        guard clock == nil else { return }
+        let content = DesktopClockView(clock: model.desktopClock) { [weak self] in self?.showSettings() }
+        let clock = DesktopPanel(content, name: "DesktopClock", corner: .left)
+        clock.isMovedByAnyClick = true
+        self.clock = clock
+        clock.orderFront(nil)
+        clock.keepOnScreen()
     }
 
     private func toggleRaised() {
@@ -148,6 +174,7 @@ extension AppDelegate: NSWindowDelegate {
 
 /// Sits on the wallpaper, above desktop icons and below every normal window, on all Spaces.
 private final class DesktopPanel: NSPanel {
+    enum Corner { case left, right }
     /// Above all windows instead, also in full screen.
     var isRaised = false {
         didSet {
@@ -157,10 +184,14 @@ private final class DesktopPanel: NSPanel {
         }
     }
 
+    /// For content without controls. Its context menu would otherwise take the clicks that move the panel.
+    var isMovedByAnyClick = false
+
     private static let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
     private static let desktopBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
 
-    init(_ content: some View) {
+    /// Goes to a corner at the top of the main screen at first, and later to where it was left.
+    init(_ content: some View, name: String, corner: Corner) {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         let controller = NSHostingController(
             rootView: content.glassEffect(.regular, in: .rect(cornerRadius: 24)))
@@ -173,13 +204,23 @@ private final class DesktopPanel: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         isMovableByWindowBackground = true
-        if !setFrameUsingName("DesktopPanel") { moveToCorner() }
-        setFrameAutosaveName("DesktopPanel")
+        isReleasedWhenClosed = false
+        if !setFrameUsingName(name) { move(to: corner) }
+        setFrameAutosaveName(name)
         NotificationCenter.default.addObserver(
             self, selector: #selector(keepOnScreen), name: NSWindow.didResizeNotification, object: self)
     }
 
     override var canBecomeKey: Bool { true }
+
+    override func sendEvent(_ event: NSEvent) {
+        // A click with Control opens the menu.
+        if isMovedByAnyClick, event.type == .leftMouseDown, !event.modifierFlags.contains(.control) {
+            performDrag(with: event)
+        } else {
+            super.sendEvent(event)
+        }
+    }
 
     @objc func keepOnScreen() {
         guard let area = (screen ?? NSScreen.screens.first)?.visibleFrame, !area.contains(frame) else { return }
@@ -189,8 +230,9 @@ private final class DesktopPanel: NSPanel {
             y: min(max(frame.minY, area.minY), area.maxY - frame.height)))
     }
 
-    private func moveToCorner() {
+    private func move(to corner: Corner) {
         guard let area = NSScreen.screens.first?.visibleFrame else { return }
-        setFrameTopLeftPoint(NSPoint(x: area.maxX - frame.width - 20, y: area.maxY - 20))
+        let x = corner == .left ? area.minX + 20 : area.maxX - frame.width - 20
+        setFrameTopLeftPoint(NSPoint(x: x, y: area.maxY - 20))
     }
 }

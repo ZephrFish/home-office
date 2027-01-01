@@ -12,19 +12,42 @@ private func check(_ status: OSStatus, _ step: String) throws {
     guard status == noErr else { throw AudioError(step: step, status: status) }
 }
 
-private final class GainCell: Sendable {
-    private let bits: Atomic<UInt32>
-    init(_ value: Float) { bits = Atomic(value.bitPattern) }
-    var value: Float {
-        get { Float(bitPattern: bits.load(ordering: .relaxed)) }
-        set { bits.store(newValue.bitPattern, ordering: .relaxed) }
+/// What the audio thread should reach. Each value stands alone, so they don't have to change together.
+private final class TargetCell: Sendable {
+    private let gain, balance, bass, middle, treble: Atomic<UInt32>
+
+    init(_ target: ToneRenderer.Target) {
+        gain = Atomic(target.gain.bitPattern)
+        balance = Atomic(target.tone.balance.bitPattern)
+        bass = Atomic(target.tone.bass.bitPattern)
+        middle = Atomic(target.tone.middle.bitPattern)
+        treble = Atomic(target.tone.treble.bitPattern)
+    }
+
+    var value: ToneRenderer.Target {
+        get {
+            ToneRenderer.Target(
+                gain: Float(bitPattern: gain.load(ordering: .relaxed)),
+                tone: Tone(
+                    balance: Float(bitPattern: balance.load(ordering: .relaxed)),
+                    bass: Float(bitPattern: bass.load(ordering: .relaxed)),
+                    middle: Float(bitPattern: middle.load(ordering: .relaxed)),
+                    treble: Float(bitPattern: treble.load(ordering: .relaxed))))
+        }
+        set {
+            gain.store(newValue.gain.bitPattern, ordering: .relaxed)
+            balance.store(newValue.tone.balance.bitPattern, ordering: .relaxed)
+            bass.store(newValue.tone.bass.bitPattern, ordering: .relaxed)
+            middle.store(newValue.tone.middle.bitPattern, ordering: .relaxed)
+            treble.store(newValue.tone.treble.bitPattern, ordering: .relaxed)
+        }
     }
 }
 
-/// Volume for what some or all processes play on an output device.
+/// Volume and tone for what some or all processes play on an output device.
 ///
 /// While an engine exists, everything those processes send to the device is diverted into a tap.
-/// While it runs, the diverted audio is scaled and played on the device; stopped means silent.
+/// While it runs, the diverted audio is changed and played on the device; stopped means silent.
 /// Requires audio capture permission: without it the tap delivers silence.
 final class GainEngine {
     /// The processes an engine controls.
@@ -48,23 +71,21 @@ final class GainEngine {
     private let ownProcess: AudioObjectID
     private let description: CATapDescription
     private var source: Source
-    private let cell: GainCell
-    private let current: UnsafeMutablePointer<Float>
+    private let cell: TargetCell
+    private var renderer: UnsafeMutablePointer<ToneRenderer>?
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var aggregate = AudioObjectID(kAudioObjectUnknown)
     private var proc: AudioDeviceIOProcID?
     private var isRunning = false
     private var pendingStop: DispatchWorkItem?
 
-    init(deviceUID: String, source: Source, gain: Float) throws {
+    init(deviceUID: String, source: Source, target: ToneRenderer.Target) throws {
         guard let own = HAL.ownProcess() else {
             throw AudioError(step: "Finding own audio process", status: kAudioHardwareBadObjectError)
         }
         ownProcess = own
         self.source = source
-        cell = GainCell(gain)
-        current = .allocate(capacity: 1)
-        current.initialize(to: gain)
+        cell = TargetCell(target)
 
         let processes = Self.processes(source, own: own)
         description = switch source {
@@ -90,8 +111,12 @@ final class GainEngine {
                 ]],
             ]
             try check(AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate), "Creating audio device")
+            let rate = HAL.value(aggregate, HAL.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self) ?? 48_000
+            let renderer = UnsafeMutablePointer<ToneRenderer>.allocate(capacity: 1)
+            renderer.initialize(to: ToneRenderer(sampleRate: rate, target: target))
+            self.renderer = renderer
             try check(
-                AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, nil, Self.render(cell: cell, current: current)),
+                AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, nil, Self.render(cell: cell, renderer: renderer)),
                 "Creating audio callback")
         } catch {
             tearDown()
@@ -99,12 +124,9 @@ final class GainEngine {
         }
     }
 
-    deinit {
-        tearDown()
-        current.deallocate()
-    }
+    deinit { tearDown() }
 
-    func setGain(_ gain: Float) { cell.value = gain }
+    func setTarget(_ target: ToneRenderer.Target) { cell.value = target }
 
     /// Changes which processes are controlled; the kind of source has to stay the same.
     func setSource(_ source: Source) throws {
@@ -151,10 +173,14 @@ final class GainEngine {
         if let proc { AudioDeviceDestroyIOProcID(aggregate, proc) }
         if aggregate != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregate) }
         if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
+        // Last, as the callback uses it.
+        renderer?.pointee.deallocate()
+        renderer?.deallocate()
+        renderer = nil
     }
 
     /// Runs on the realtime audio thread: no allocation, locks, or actor isolation.
-    private static func render(cell: GainCell, current: UnsafeMutablePointer<Float>) -> AudioDeviceIOBlock {
+    private static func render(cell: TargetCell, renderer: UnsafeMutablePointer<ToneRenderer>) -> AudioDeviceIOBlock {
         { _, input, _, output, _ in
             let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             let outputs = UnsafeMutableAudioBufferListPointer(output)
@@ -165,29 +191,10 @@ final class GainEngine {
             guard let source = inputs.last, let destination = outputs.first,
                   let from = source.mData?.assumingMemoryBound(to: Float.self),
                   let to = destination.mData?.assumingMemoryBound(to: Float.self) else { return }
-            scale(
+            renderer.pointee.render(
                 from, channels: Int(source.mNumberChannels), bytes: Int(source.mDataByteSize),
                 into: to, channels: Int(destination.mNumberChannels), bytes: Int(destination.mDataByteSize),
-                current: current, target: cell.value)
+                target: cell.value)
         }
-    }
-
-    /// Copies interleaved audio, gliding `current` towards `target` so that changes don't click.
-    static func scale(
-        _ from: UnsafePointer<Float>, channels inChannels: Int, bytes inBytes: Int,
-        into to: UnsafeMutablePointer<Float>, channels outChannels: Int, bytes outBytes: Int,
-        current: UnsafeMutablePointer<Float>, target: Float
-    ) {
-        guard inChannels > 0, outChannels > 0 else { return }
-        let sample = MemoryLayout<Float>.size
-        let frames = min(inBytes / (inChannels * sample), outBytes / (outChannels * sample))
-        var gain = current.pointee
-        for frame in 0..<frames {
-            gain += (target - gain) * 0.002
-            for channel in 0..<outChannels {
-                to[frame * outChannels + channel] = from[frame * inChannels + min(channel, inChannels - 1)] * gain
-            }
-        }
-        current.pointee = gain
     }
 }

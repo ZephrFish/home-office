@@ -36,19 +36,28 @@ The first time it opens, a short guide explains the permissions. All of them are
 | **Modes** | Save all settings as a mode and switch back with one click. Modes can also start by themselves: when a call starts, a device connects, an app opens or at a set time |
 | **Sound** | Set the volume of each monitor, headphone and app. Can switch to your favorite output when devices come and go |
 | **Sound per app** | Choose where each app plays, such as calls on your headphones and music on a monitor |
+| **Equalizer** | Bass, middle, treble and balance for each output. Click the sliders next to its name |
 | **Headphones** | Connect and disconnect Bluetooth headphones and speakers |
 | **Microphone** | Pick one, set its level, mute it from any app, and keep it when headphones connect |
 | **Brightness** | Changes the monitor itself, or dims the picture if the monitor doesn't respond. Can dim in the evening |
 | **Monitor input** | Switch a monitor to another computer or console. Turn it on in Settings › Monitors |
 | **Meetings** | Shows the next one from the Calendar app, with a button to join Teams, Zoom, Meet or Webex |
 | **Camera check** | Click the microphone and camera line to see yourself and your microphone level before a call |
+| **Desktop clock** | A big LED clock in the size and color you like, with 12 or 24 hours. Turn it on in the gear menu and drag it anywhere |
 | **World clocks** | The time in other cities. Add them in Settings › Widget |
 | **Focus timer** | 25 or 50 minutes of work, then a break |
 | **Media** | Controls for Spotify and Plex, while they are open |
 | **Shortcut buttons** | Run anything from the Shortcuts app |
+| **Shortcuts actions** | Use the widget in your own shortcuts: switch modes, mute the microphone, change the sound output, volume or brightness, and start the focus timer |
 | **Status** | Microphone and camera in use, VPN, batteries, processor, memory, disk, network and backups |
 | **Alerts** | Upcoming meetings, breaks, low batteries, a nearly full disk and overdue backups |
 | **Desk** | Dark mode, keep awake, lock, turn the screens off and eject drives |
+
+<p align="center">
+  <img src="docs/clock.png" width="400" alt="The desktop clock with red LED digits, seconds and the date">
+  &nbsp;&nbsp;
+  <img src="docs/equalizer.png" width="300" alt="Balance, bass, middle and treble sliders below a monitor's volume">
+</p>
 
 ## Getting started
 
@@ -103,7 +112,7 @@ Without a permission, only the features next to it are missing.
 | Camera and Microphone | The camera check, only while its window is open. Nothing is recorded or stored |
 | Full Disk Access | Backup status only. This one is broad, so skip it if you don't need that |
 
-The app collects no data, and your settings stay on your Mac. It makes one kind of network request, and only if you turn it on: **Settings › General › Check for updates** asks GitHub once a day for the latest version.
+The app collects no data, and your settings stay on your Mac. It only contacts GitHub, for updates: once a day if you turn on **Settings › General › Check for updates**, when you press **Check Now**, and to download an update when you press **Update**.
 
 ## Which monitors work
 
@@ -125,9 +134,11 @@ So far it has been tested with one MacBook Air and two monitors. The Dell U2725Q
 
 ## Update or remove
 
+**To update,** press **Update** when the widget says a new version is out, or go to **Settings › General › Check Now**. It installs the update only if it's signed with the same certificate as your copy, and keeps the old version if anything goes wrong. Versions before 1.2.0 don't have this button: use Homebrew or the download once.
+
 | | With Homebrew | Without |
 |---|---|---|
-| **Update** | `brew upgrade home-office` | Download the new version and replace the old one |
+| **Update by hand** | `brew upgrade home-office` | Download the new version and replace the old one |
 | **Remove** | `brew uninstall --zap home-office` | Quit it from the gear menu, move it to the Trash, then run `defaults delete local.zephr.homeoffice` to clear its settings |
 
 To clear its permissions too, run `tccutil reset All local.zephr.homeoffice`.
@@ -148,9 +159,9 @@ If you change the code, run `./setup-signing.sh` once first. Otherwise macOS ask
 
 | | |
 |---|---|
-| Memory | 45 MB |
+| Memory | 46 MB |
 | Processor | About 1% of one core, while adjusting an app's volume |
-| Code | 6,600 lines of Swift, no dependencies |
+| Code | 7,600 lines of Swift, no dependencies |
 
 Measured on a MacBook Air with M5 and macOS 27.2.
 

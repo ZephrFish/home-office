@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 /// A version such as 1.10.2. Test versions with letters aren't recognized, and so never offered.
@@ -27,10 +27,17 @@ struct Version: Comparable, CustomStringConvertible {
     private func number(_ index: Int) -> Int { index < numbers.count ? numbers[index] : 0 }
 }
 
-/// Asks GitHub once a day whether there is a newer release. The app's only network request.
+/// Asks GitHub once a day whether there is a newer release, and installs it when told to.
+/// The app makes no other network requests.
 @MainActor @Observable
 final class UpdateModel {
     enum State { case idle, checking, checked, failed }
+
+    struct Release: Equatable {
+        let version: Version
+        /// The zipped app.
+        let archive: URL?
+    }
 
     static let page = URL(string: "https://github.com/ZephrFish/home-office/releases/latest")!
     private static let source = URL(string: "https://api.github.com/repos/ZephrFish/home-office/releases/latest")!
@@ -38,6 +45,9 @@ final class UpdateModel {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") ?? Version("0")!
 
     private(set) var state = State.idle
+    private(set) var isInstalling = false
+    /// Why installing failed.
+    private(set) var problem: String?
     private(set) var latest = UserDefaults.standard.string(forKey: "latestVersion").flatMap(Version.init)
     private var skipped = UserDefaults.standard.string(forKey: "skippedVersion").flatMap(Version.init)
 
@@ -72,22 +82,50 @@ final class UpdateModel {
     func check() async {
         guard state != .checking else { return }
         state = .checking
+        state = await fetch() == nil ? .failed : .checked
+    }
+
+    /// Downloads the latest version, replaces this one with it and restarts.
+    func install() async {
+        guard !isInstalling else { return }
+        isInstalling = true
+        problem = nil
+        defer { isInstalling = false }
+        do {
+            // Asked again, as there may be an even newer one since the last check.
+            guard let release = await fetch(), let archive = release.archive else { throw UpdateInstaller.Problem.download }
+            guard release.version > Self.current else { return }
+            try await UpdateInstaller.install(from: archive, version: release.version, over: Bundle.main.bundleURL)
+            NSApp.terminate(nil)
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    private func fetch() async -> Release? {
         var request = URLRequest(url: Self.source, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         // Ephemeral, so nothing is kept between checks.
         guard let (data, response) = try? await URLSession(configuration: .ephemeral).data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200, let version = Self.version(in: data) else {
-            state = .failed
-            return
-        }
-        latest = version
-        UserDefaults.standard.set(version.description, forKey: "latestVersion")
+              (response as? HTTPURLResponse)?.statusCode == 200, let release = Self.release(in: data) else { return nil }
+        latest = release.version
+        UserDefaults.standard.set(release.version.description, forKey: "latestVersion")
         UserDefaults.standard.set(Date(), forKey: "lastUpdateCheck")
-        state = .checked
+        return release
     }
 
-    nonisolated static func version(in response: Data) -> Version? {
-        struct Release: Decodable { let tag_name: String }
-        return (try? JSONDecoder().decode(Release.self, from: response)).flatMap { Version($0.tag_name) }
+    nonisolated static func release(in response: Data) -> Release? {
+        struct Answer: Decodable {
+            struct Asset: Decodable {
+                let name: String
+                let browser_download_url: URL
+            }
+
+            let tag_name: String
+            let assets: [Asset]?
+        }
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: response), let version = Version(answer.tag_name)
+        else { return nil }
+        return Release(version: version, archive: answer.assets?.first { $0.name.hasSuffix(".zip") }?.browser_download_url)
     }
 }

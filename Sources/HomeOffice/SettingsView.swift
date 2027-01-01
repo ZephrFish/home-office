@@ -32,12 +32,16 @@ private struct GeneralSettings: View {
             Section("Updates") {
                 Toggle(isOn: Bindable(model.updates).isOn) {
                     Text("Check for updates")
-                    Text("Asks GitHub once a day. Home Office makes no other network requests.")
+                    Text("Asks GitHub once a day, and downloads an update when you press Update. Home Office makes no other network requests.")
                 }
                 LabeledContent {
-                    if model.updates.available != nil { Button("View…") { openURL(UpdateModel.page) } }
-                    Button("Check Now") { Task { await model.updates.check() } }
-                        .disabled(model.updates.state == .checking)
+                    if model.updates.available != nil {
+                        Button("What’s New…") { openURL(UpdateModel.page) }
+                        Button("Update") { Task { await model.updates.install() } }.disabled(model.updates.isInstalling)
+                    } else {
+                        Button("Check Now") { Task { await model.updates.check() } }
+                            .disabled(model.updates.state == .checking)
+                    }
                 } label: {
                     Text("Version \(UpdateModel.current.description)")
                     if let status = updateStatus { Text(status) }
@@ -82,6 +86,8 @@ private struct GeneralSettings: View {
     }
 
     private var updateStatus: String? {
+        if model.updates.isInstalling { return "Updating. Home Office restarts by itself." }
+        if let problem = model.updates.problem { return problem }
         if let version = model.updates.available { return "Version \(version.description) is out." }
         return switch model.updates.state {
         case .idle: nil
@@ -208,6 +214,30 @@ private struct MonitorSettings: View {
     }
 }
 
+private struct DesktopClockSettings: View {
+    let clock: DesktopClock
+
+    var body: some View {
+        Section("Desktop clock") {
+            Toggle(isOn: Bindable(clock).isOn) {
+                Text("Show a big clock on the desktop")
+                Text("Drag it anywhere, also to another screen.")
+            }
+            if clock.isOn {
+                Picker("Size", selection: Bindable(clock).size) {
+                    ForEach(DesktopClock.Size.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+                Picker("Color", selection: Bindable(clock).light) {
+                    ForEach(DesktopClock.Light.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+                Toggle("24-hour time", isOn: Bindable(clock).uses24Hours)
+                Toggle("Seconds", isOn: Bindable(clock).showsSeconds)
+                Toggle("Date", isOn: Bindable(clock).showsDate)
+            }
+        }
+    }
+}
+
 private struct ClockSettings: View {
     let clocks: WorldClocks
     @State private var search = ""
@@ -256,6 +286,7 @@ private struct WidgetSettings: View {
 
     var body: some View {
         Form {
+            DesktopClockSettings(clock: model.desktopClock)
             Section("Sections") {
                 ForEach(layout.order) { section in
                     HStack(spacing: 12) {

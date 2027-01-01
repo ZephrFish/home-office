@@ -63,20 +63,17 @@ enum SettingsFile {
             question.addButton(withTitle: "Cancel")
             guard question.runModal() == .alertFirstButtonReturn else { return }
             UserDefaults.standard.setPersistentDomain(merged, forName: domain)
-            restart()
+            // Everything reads its settings at launch.
+            Task {
+                do {
+                    try await UpdateInstaller.open(Bundle.main.bundleURL)
+                    NSApp.terminate(nil)
+                } catch {
+                    NSAlert(error: error).runModal()
+                }
+            }
         } catch {
             NSAlert(error: error).runModal()
-        }
-    }
-
-    /// Everything reads its settings at launch.
-    private static func restart() {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
-            DispatchQueue.main.async {
-                if let error { NSAlert(error: error).runModal() } else { NSApp.terminate(nil) }
-            }
         }
     }
 }
